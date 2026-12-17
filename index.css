@@ -178,15 +178,15 @@ input, select, textarea {
 }
 
 /* Data Table and Row Overrides */
-.light-theme table {
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) {
   background-color: var(--bg-card) !important;
   color: inherit;
   border-collapse: collapse !important;
   width: 100% !important;
 }
 
-.light-theme th,
-.light-theme thead th,
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) th,
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) thead th,
 .light-theme .bg-slate-900\/80 th {
   background-color: #f1f5f9;
   color: inherit;
@@ -201,18 +201,18 @@ input, select, textarea {
   letter-spacing: 0.05em !important;
 }
 
-.light-theme td {
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) td {
   border: 1.5px solid var(--border-color) !important;
   color: var(--text-secondary) !important;
   padding: 0.5rem 0.75rem !important;
   background-color: var(--bg-card) !important;
 }
 
-.light-theme tbody tr:nth-child(even) td {
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) tbody tr:nth-child(even) td {
   background-color: #f8fafc !important;
 }
 
-.light-theme tbody tr:hover td {
+.light-theme table:not(.auto-tracking-table):not(.exec-report-table):not(.briefing-table) tbody tr:hover td {
   background-color: #f1f5f9;
 }
 
@@ -510,3 +510,236 @@ td.col-delayed-green input {
 td.col-delayed-green input::placeholder {
   color: rgba(255, 255, 255, 0.7) !important;
 }
+
+/* === SIDEBAR HIGH-CONTRAST ISOLATION === */
+.light-theme .app-sidebar {
+  background-color: #0f172a !important;
+  color: #f8fafc !important;
+  border-color: #1e293b !important;
+}
+
+.light-theme .app-sidebar .sidebar-brand-title {
+  color: #ffffff !important;
+}
+
+.light-theme .app-sidebar .sidebar-brand-sub {
+  color: #fb7185 !important;
+}
+
+.light-theme .app-sidebar .sidebar-section-label {
+  color: #94a3b8 !important;
+}
+
+.light-theme .app-sidebar button {
+  color: #cbd5e1 !important;
+}
+
+.light-theme .app-sidebar button:hover {
+  color: #ffffff !important;
+  background-color: #1e293b !important;
+}
+
+.light-theme .app-sidebar button[data-active="true"] {
+  color: #ffffff !important;
+}
+
+.light-theme .app-sidebar .sidebar-label {
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+}
+
+.light-theme .app-sidebar .sidebar-clock-box {
+  background-color: #1e293b !important;
+  border-color: #334155 !important;
+  color: #f1f5f9 !important;
+}
+
+/* === AUTO DAILY TRACKING HIGH-CONTRAST ISOLATION === */
+.light-theme .auto-tracking-shell .auto-tracking-header {
+  background: linear-gradient(90deg, #1e1b4b 0%, #312e81 60%, #1e1b4b 100%) !important;
+  color: #ffffff !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header h2 {
+  color: #ffffff !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header button[data-tone="ghost"] {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.3) !important;
+  color: #ffffff !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header button[data-tone="ghost"]:hover {
+  background-color: rgba(255, 255, 255, 0.24) !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header button[data-tone="solid-dark"] {
+  color: #0f172a !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header button[data-tone="solid-white"] {
+  color: #ffffff !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header button[data-tone="nav-light"] {
+  background-color: #ffffff !important;
+  color: #1e1b4b !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header input,
+.light-theme .auto-tracking-shell .auto-tracking-header select {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #cbd5e1 !important;
+  padding: 0.25rem 0.5rem !important;
+  font-size: 0.85rem !important;
+  font-weight: 700 !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-header .roster-stepper input {
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  padding: 0.2rem 0.35rem !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-table th,
+.light-theme .auto-tracking-shell .auto-tracking-table td {
+  padding: 0.45rem 0.5rem !important;
+}
+
+.light-theme .auto-tracking-shell .auto-tracking-table input {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 2px solid #4f46e5 !important;
+  padding: 0.2rem 0.35rem !important;
+  font-size: 0.875rem !important;
+}
+
+/* === EXECUTIVE REPORT 6-SHEET HIGH-CONTRAST ISOLATION === */
+.light-theme .exec-report-shell .text-white {
+  color: #ffffff !important;
+}
+
+.light-theme .exec-report-shell .text-teal-100,
+.light-theme .exec-report-shell [class*="text-teal-100"] {
+  color: #ccfbf1 !important;
+}
+
+.light-theme .exec-report-shell .text-slate-200 {
+  color: #e2e8f0 !important;
+}
+
+.light-theme .exec-report-shell .text-slate-300 {
+  color: #cbd5e1 !important;
+}
+
+.light-theme .exec-report-shell .text-amber-200 {
+  color: #fde68a !important;
+}
+
+.light-theme .exec-report-shell .text-amber-300 {
+  color: #fcd34d !important;
+}
+
+.light-theme .exec-report-shell .text-cyan-200 {
+  color: #a5f3fc !important;
+}
+
+.light-theme .exec-report-shell .text-cyan-300 {
+  color: #67e8f9 !important;
+}
+
+.light-theme .exec-report-shell .text-slate-900 {
+  color: #0f172a !important;
+}
+
+.light-theme .exec-report-shell .text-slate-950 {
+  color: #020617 !important;
+}
+
+.light-theme .exec-report-shell input,
+.light-theme .exec-report-shell select,
+.light-theme .exec-report-shell textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #cbd5e1 !important;
+  padding: 0.25rem 0.5rem !important;
+  font-size: 0.85rem !important;
+}
+
+.light-theme .exec-report-shell .exec-navy-bar select.bg-slate-900 {
+  background-color: #0f172a !important;
+  color: #ffffff !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+}
+
+.light-theme .exec-report-shell .exec-report-table th,
+.light-theme .exec-report-shell .exec-report-table td {
+  padding: 0.45rem 0.6rem !important;
+}
+
+.light-theme .exec-report-shell .exec-report-table th.exec-nowrap,
+.light-theme .exec-report-shell .exec-report-table td.exec-nowrap {
+  white-space: nowrap !important;
+  word-break: keep-all !important;
+}
+
+.light-theme .exec-report-shell .recharts-label-list text {
+  fill: #0f172a !important;
+  font-weight: 800 !important;
+}
+
+/* === DAILY BRIEFING TAB HIGH-CONTRAST ISOLATION === */
+.light-theme .daily-briefing-shell .text-white {
+  color: #ffffff !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-hero-banner .text-sky-100 {
+  color: #e0f2fe !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-hero-banner .text-sky-200 {
+  color: #bae6fd !important;
+}
+
+.light-theme .daily-briefing-shell .text-amber-300 {
+  color: #fcd34d !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-toolbar input[type="date"] {
+  background-color: transparent !important;
+  border: none !important;
+  padding: 0.125rem 0.25rem !important;
+  font-size: 0.75rem !important;
+  box-shadow: none !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-table input,
+.light-theme .daily-briefing-shell .briefing-table select,
+.light-theme .daily-briefing-shell .briefing-table textarea {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #818cf8 !important;
+  padding: 0.25rem 0.375rem !important;
+  font-size: 0.75rem !important;
+  border-radius: 4px !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-table th,
+.light-theme .daily-briefing-shell .briefing-table td {
+  border-color: #cbd5e1;
+  padding: 0.45rem 0.5rem !important;
+  vertical-align: middle !important;
+  word-break: normal !important;
+  overflow-wrap: break-word !important;
+  line-height: 1.35 !important;
+}
+
+.light-theme .daily-briefing-shell .briefing-table th.whitespace-nowrap,
+.light-theme .daily-briefing-shell .briefing-table td.whitespace-nowrap {
+  white-space: nowrap !important;
+}
+

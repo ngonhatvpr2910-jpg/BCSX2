@@ -10,6 +10,9 @@ import { LoggingTab } from './LoggingTab';
 import { PersonnelTab } from './PersonnelTab';
 import { ImeiTrackingTab } from './ImeiTrackingTab';
 import { DashboardTab } from './DashboardTab';
+import { AutoDailyTrackingTab } from './AutoDailyTrackingTab';
+import { ExecutiveReportTab } from './ExecutiveReportTab';
+import { DailyBriefingTab } from './DailyBriefingTab';
 import { useState } from 'react';
 
 
@@ -72,6 +75,7 @@ import {
   Unlock,
   History,
   ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw, Cloud, CloudOff,
+  Menu, PanelLeftClose, PanelLeftOpen, Presentation,
 } from "lucide-react";
 import * as XLSX from "xlsx";
 import { motion, AnimatePresence } from "motion/react";
@@ -353,54 +357,415 @@ export default function App() {
     handleOptimizeStorage,
     toastError,
     setToastError,
+    showToastError,
     toastSuccess,
     setToastSuccess,
+    showToastSuccess,
     handleCommitItemHourly,
     handleCommitItemDailyPlan,
     handleCommitWorkerDraft,
     handleDeduplicateLogs
   } = useAppLogic();
 
+  const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
+
+  const sidebarSections: {
+    title: string;
+    items: {
+      id: typeof activeTab;
+      domId: string;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      activeClass: string;
+    }[];
+  }[] = [
+    {
+      title: "Vận hành & Theo dõi",
+      items: [
+        {
+          id: "dashboard",
+          domId: "tab-dashboard",
+          label: "Bảng Điều Hành (Dashboard)",
+          icon: Database,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "logging",
+          domId: "tab-logging",
+          label: "Ghi Nhật Ký Ca",
+          icon: PlusCircle,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "auto-daily-tracking",
+          domId: "tab-auto-daily-tracking",
+          label: "Bảng NSLĐ & Công Tự Động",
+          icon: FileSpreadsheet,
+          activeClass: "bg-purple-600 text-white shadow-lg shadow-purple-950/40 border-purple-400/60",
+        },
+        {
+          id: "executive-summary-report",
+          domId: "tab-executive-summary-report",
+          label: "Báo Cáo Tổng Hợp (6 Sheet)",
+          icon: Presentation,
+          activeClass: "bg-teal-600 text-white shadow-lg shadow-teal-950/40 border-teal-400/60",
+        },
+        {
+          id: "daily-briefing",
+          domId: "tab-daily-briefing",
+          label: "Báo Cáo Giao Ban Ngày",
+          icon: FileCheck,
+          activeClass: "bg-blue-700 text-white shadow-lg shadow-blue-950/40 border-blue-400/60",
+        },
+        {
+          id: "imei-tracking",
+          domId: "tab-imei-tracking",
+          label: "Theo Dõi IMEI",
+          icon: Barcode,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+      ],
+    },
+    {
+      title: "Kế hoạch & Nhân sự",
+      items: [
+        {
+          id: "products",
+          domId: "tab-products",
+          label: "Cấu Hình Sản Phẩm",
+          icon: Sliders,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "monthly-plan",
+          domId: "tab-monthly-plan",
+          label: "KHSX Tháng",
+          icon: Calendar,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "weekly-report",
+          domId: "tab-weekly-report",
+          label: "Báo cáo Tuần",
+          icon: FileText,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "personnel",
+          domId: "tab-personnel",
+          label: "Nhân sự & QR",
+          icon: Users,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+      ],
+    },
+    {
+      title: "Mục tiêu & Hệ thống",
+      items: [
+        {
+          id: "history-data",
+          domId: "tab-history",
+          label: "Mục tiêu sản xuất năm 2026",
+          icon: History,
+          activeClass: "bg-rose-600 text-white shadow-lg shadow-rose-950/40 border-rose-400/60",
+        },
+        {
+          id: "system-data",
+          domId: "tab-system",
+          label: "Dữ liệu hệ thống",
+          icon: RefreshCw,
+          activeClass: "bg-amber-600 text-white shadow-lg shadow-amber-950/40 border-amber-400/60",
+        },
+      ],
+    },
+  ];
+
+  const handleSelectTab = (tabId: typeof activeTab) => {
+    setActiveTab(tabId);
+    setIsMobileSidebarOpen(false);
+  };
+
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-rose-500/10 selection:text-rose-900 light-theme">
-      {/* STICKY HEADER & NAVIGATION CONTAINER */}
-      <div className={`sticky top-0 z-50 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800 shadow-xl transition-transform duration-300 ${showHeader ? "translate-y-0" : "-translate-y-full"}`}>
-        {/* HEADER BAR */}
-        <header>
-          <div className={`relative w-full max-w-[1800px] mx-auto px-4 flex flex-col md:flex-row items-center justify-center gap-4 transition-all duration-300 ${isScrolled ? "py-2 min-h-[56px]" : "py-3.5 min-h-[68px]"}`}>
-            {/* Left: Date info & System Status */}
-            <div className={`flex items-center gap-3 transition-transform duration-300 md:absolute md:left-4 ${isScrolled ? "scale-95" : "scale-100"}`}>
-              <div className="bg-slate-900 border border-slate-800 rounded px-3 py-1.5 text-slate-300 font-mono flex items-center gap-2 shadow-inner text-xs">
-                <Calendar className="w-4 h-4 text-rose-500" />
-                <span className="font-bold">{(() => {
-                  const d = new Date();
-                  const day = String(d.getDate()).padStart(2, '0');
-                  const month = String(d.getMonth() + 1).padStart(2, '0');
-                  const year = d.getFullYear();
-                  return `${day}/${month}/${year}`;
-                })()}</span>
-                <span className="w-1 h-1 rounded-full bg-slate-700 mx-1"></span>
-                <DigitalClock />
+    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-rose-500/10 selection:text-rose-900 light-theme flex">
+      {/* LEFT VERTICAL SIDEBAR (DESKTOP) */}
+      <aside
+        className={`app-sidebar hidden lg:flex flex-col shrink-0 sticky top-0 h-screen bg-slate-950 text-slate-200 border-r border-slate-800 z-40 transition-all duration-200 ${
+          isSidebarCollapsed ? "w-[74px]" : "w-64"
+        }`}
+      >
+        {/* Sidebar Top Brand & Collapse Toggle */}
+        <div className="flex items-center justify-between gap-2 px-3 py-3.5 border-b border-slate-800/80 min-h-[60px]">
+          {!isSidebarCollapsed && (
+            <div className="min-w-0">
+              <div className="sidebar-brand-title text-xs font-black tracking-wider text-white uppercase truncate">
+                SUNHOUSE MES
               </div>
-              <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" title="Hệ thống trực tuyến"></div>
+              <div className="sidebar-brand-sub text-[10px] font-semibold text-rose-400 truncate mt-0.5">
+                Phân xưởng Lắp ráp NMBD
+              </div>
             </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsSidebarCollapsed((prev) => !prev)}
+            title={isSidebarCollapsed ? "Mở rộng thanh điều hướng" : "Thu gọn thanh điều hướng"}
+            className={`p-2 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800/80 transition cursor-pointer shrink-0 ${
+              isSidebarCollapsed ? "mx-auto" : ""
+            }`}
+          >
+            {isSidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        </div>
 
-            {/* Center: Title */}
-            <div className="text-center flex flex-col items-center justify-center max-w-xl md:max-w-2xl lg:max-w-4xl px-2 transition-all duration-300">
-              <h1 className="text-lg md:text-2xl lg:text-3xl font-black tracking-wider text-white uppercase drop-shadow-md transition-transform duration-300">
-                BÁO CÁO SẢN XUẤT PHÂN XƯỞNG LẮP RÁP NMBD
-              </h1>
-              {!isScrolled && (
-                <p className="text-[11px] md:text-xs text-rose-500 font-bold mt-1 tracking-widest uppercase transition-opacity duration-300 animate-fadeIn">
-                  Hệ thống Quản lý Hiệu suất & Kế hoạch Sản xuất MES
-                </p>
+        {/* Vertical Navigation Tabs */}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4 scrollbar-thin scrollbar-thumb-slate-800">
+          {sidebarSections.map((section, sIdx) => (
+            <div key={section.title} className={sIdx > 0 ? "pt-2 border-t border-slate-800/70" : ""}>
+              {!isSidebarCollapsed && (
+                <div className="sidebar-section-label px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  {section.title}
+                </div>
               )}
+              <div className="space-y-1">
+                {section.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      id={item.domId}
+                      type="button"
+                      data-active={isActive ? "true" : "false"}
+                      onClick={() => handleSelectTab(item.id)}
+                      title={isSidebarCollapsed ? item.label : undefined}
+                      className={`w-full rounded-lg transition-all duration-150 flex items-center border cursor-pointer ${
+                        isSidebarCollapsed ? "justify-center px-2 py-2.5" : "px-3 py-2.5 gap-2.5 text-left"
+                      } ${
+                        isActive
+                          ? `${item.activeClass} font-bold`
+                          : "text-slate-300 hover:text-white hover:bg-slate-900 border-transparent font-semibold"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {!isSidebarCollapsed && (
+                        <span className="sidebar-label text-[13px] leading-snug">{item.label}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Sidebar Bottom Real-Time Date & Clock */}
+        <div className="border-t border-slate-800/80 p-3">
+          {!isSidebarCollapsed ? (
+            <div className="sidebar-clock-box bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-slate-200 font-mono flex items-center justify-between text-xs">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                <span className="font-bold tabular-nums">
+                  {(() => {
+                    const d = new Date();
+                    const day = String(d.getDate()).padStart(2, '0');
+                    const month = String(d.getMonth() + 1).padStart(2, '0');
+                    const year = d.getFullYear();
+                    return `${day}/${month}/${year}`;
+                  })()}
+                </span>
+              </div>
+              <DigitalClock />
+            </div>
+          ) : (
+            <div className="flex justify-center" title="Thời gian thực">
+              <Clock className="w-4 h-4 text-rose-400" />
+            </div>
+          )}
+        </div>
+      </aside>
+
+      {/* MOBILE / TABLET SLIDE-OVER SIDEBAR */}
+      <AnimatePresence>
+        {isMobileSidebarOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setIsMobileSidebarOpen(false)}
+              className="fixed inset-0 bg-slate-950/75 backdrop-blur-xs"
+            />
+            <motion.aside
+              initial={{ x: -280 }}
+              animate={{ x: 0 }}
+              exit={{ x: -280 }}
+              transition={{ duration: 0.2 }}
+              className="app-sidebar relative w-72 max-w-[85vw] h-full bg-slate-950 text-slate-200 border-r border-slate-800 flex flex-col z-10 shadow-2xl"
+            >
+              <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
+                <div>
+                  <div className="sidebar-brand-title text-xs font-black tracking-wider text-white uppercase">
+                    SUNHOUSE MES
+                  </div>
+                  <div className="sidebar-brand-sub text-[10px] font-semibold text-rose-400 mt-0.5">
+                    Phân xưởng Lắp ráp NMBD
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsMobileSidebarOpen(false)}
+                  className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+                {sidebarSections.map((section, sIdx) => (
+                  <div key={section.title} className={sIdx > 0 ? "pt-2 border-t border-slate-800/70" : ""}>
+                    <div className="sidebar-section-label px-2.5 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      {section.title}
+                    </div>
+                    <div className="space-y-1">
+                      {section.items.map((item) => {
+                        const Icon = item.icon;
+                        const isActive = activeTab === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            data-active={isActive ? "true" : "false"}
+                            onClick={() => handleSelectTab(item.id)}
+                            className={`w-full rounded-lg transition-all flex items-center px-3 py-2.5 gap-2.5 text-left border cursor-pointer ${
+                              isActive
+                                ? `${item.activeClass} font-bold`
+                                : "text-slate-300 hover:text-white hover:bg-slate-900 border-transparent font-semibold"
+                            }`}
+                          >
+                            <Icon className="w-4 h-4 shrink-0" />
+                            <span className="sidebar-label text-[13px]">{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+              </nav>
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* RIGHT WORKSPACE COLUMN */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* STICKY TOP BAR */}
+        <header className="sticky top-0 z-30 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800 shadow-lg">
+          <div className="w-full max-w-[1800px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+            {/* Left: Mobile Sidebar Toggle + Page Title */}
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setIsMobileSidebarOpen(true)}
+                aria-label="Mở menu điều hướng"
+                className="lg:hidden p-2 rounded-lg bg-slate-900 border border-slate-800 text-slate-200 hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <div className="min-w-0">
+                <h1 className="text-sm md:text-lg font-black tracking-wide text-white uppercase truncate">
+                  BÁO CÁO SẢN XUẤT PHÂN XƯỞNG LẮP RÁP NMBD
+                </h1>
+              </div>
             </div>
 
-            {/* Right: Supabase Cloud Database Status */}
-            <div className={`flex items-center gap-2 transition-transform duration-300 md:absolute md:right-4 ${isScrolled ? "scale-95" : "scale-100"}`}>
+            {/* Right: Interactive Filters (Division + Year + Month) + Cloud Sync */}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Division Selection (DCRO / DCBG) */}
+              <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-1">
+                <span className="text-[11px] text-slate-400 font-bold uppercase pl-2 hidden xl:inline">Bộ phận:</span>
+                <button
+                  id="filter-all"
+                  onClick={() => setFilterDivision("ALL")}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    filterDivision === "ALL" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  Tất cả
+                </button>
+                <button
+                  id="filter-mln"
+                  onClick={() => setFilterDivision("MLN")}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    filterDivision === "MLN" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Droplet className="w-3.5 h-3.5 text-cyan-400" /> DCRO
+                </button>
+                <button
+                  id="filter-rma"
+                  onClick={() => setFilterDivision("RMA")}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    filterDivision === "RMA" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5 text-amber-400" /> DCRMA
+                </button>
+                <button
+                  id="filter-bg"
+                  onClick={() => setFilterDivision("BG")}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                    filterDivision === "BG" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  <Flame className="w-3.5 h-3.5 text-orange-500" /> DCBG
+                </button>
+              </div>
+
+              {/* Year Selection (2025 / 2026) */}
+              <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg p-1">
+                <button
+                  id="year-2025"
+                  onClick={() => setSelectedYear(2025)}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    selectedYear === 2025 ? "bg-slate-700 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  2025
+                </button>
+                <button
+                  id="year-2026"
+                  onClick={() => setSelectedYear(2026)}
+                  className={`px-2.5 py-1 rounded text-xs font-semibold transition cursor-pointer whitespace-nowrap ${
+                    selectedYear === 2026 ? "bg-slate-700 text-white font-bold" : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  2026
+                </button>
+              </div>
+
+              {/* Month Selection */}
+              <div className="flex items-center bg-slate-900 border border-slate-800 rounded-lg p-1">
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
+                  aria-label="Chọn tháng"
+                  className="bg-transparent text-white text-xs font-semibold px-2 py-1 outline-none cursor-pointer"
+                >
+                  {Array.from({ length: 12 }).map((_, i) => (
+                    <option key={i + 1} value={i + 1} className="bg-slate-900 text-white">
+                      Tháng {i + 1}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Supabase Cloud Database Status */}
               <div
-                className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-all select-none shadow-inner ${
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-all select-none ${
                   syncStatus === 'synced'
                     ? 'bg-emerald-950/70 border-emerald-700/60 text-emerald-300'
                     : syncStatus === 'syncing'
@@ -420,7 +785,7 @@ export default function App() {
                 ) : (
                   <Database className="w-3.5 h-3.5 text-amber-400" />
                 )}
-                <span className="font-semibold text-[11px] hidden lg:inline">
+                <span className="font-semibold text-[11px] hidden xl:inline whitespace-nowrap">
                   {syncStatus === 'synced'
                     ? 'Supabase Cloud'
                     : syncStatus === 'syncing'
@@ -433,243 +798,27 @@ export default function App() {
                   type="button"
                   onClick={() => refreshFromCloud()}
                   title="Bấm để tải lại dữ liệu mới nhất từ Cloud"
-                  className="p-1 hover:bg-slate-800/80 rounded transition text-slate-300 hover:text-white"
+                  className="p-0.5 hover:bg-slate-800/80 rounded transition text-slate-300 hover:text-white cursor-pointer"
                 >
                   <RefreshCw className={`w-3 h-3 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
                 </button>
               </div>
             </div>
           </div>
+
+          {/* Global Cloud Sync Notification / Loading Banner */}
+          {isInitialLoading && (
+            <div className="bg-sky-700 text-white text-xs font-medium py-1 px-4 text-center flex items-center justify-center gap-2 border-t border-sky-600">
+              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+              <span>Đang đồng bộ dữ liệu từ Supabase Database...</span>
+            </div>
+          )}
         </header>
 
-        {/* Global Cloud Sync Notification / Loading Banner */}
-        {isInitialLoading && (
-          <div className="bg-sky-700 text-white text-xs font-medium py-1 px-4 text-center flex items-center justify-center gap-2 animate-fadeIn border-t border-sky-600">
-            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-            <span>Đang đồng bộ dữ liệu từ Supabase Database...</span>
-          </div>
-        )}
+        {/* MAIN CONTENT SPACE */}
+        <main className="flex-1 w-full max-w-[1800px] mx-auto px-4 py-5">
 
-
-        {/* SUB-NAVIGATOR (TAB PANEL) */}
-        <div className="bg-slate-950/20 border-t border-slate-800/40">
-          <div className="w-full max-w-[1800px] mx-auto px-4 flex justify-between items-center overflow-x-auto">
-            <div className={`flex gap-1 scrollbar-none transition-all duration-300 ${isScrolled ? "py-1" : "py-1.5"}`}>
-              <button
-                id="tab-dashboard"
-                onClick={() => setActiveTab("dashboard")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "dashboard"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <Database className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Bảng Điều Hành (Dashboard)</span>
-              </button>
-              <button
-                id="tab-logging"
-                onClick={() => setActiveTab("logging")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "logging"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <PlusCircle className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Ghi Nhật Ký Ca</span>
-              </button>
-              <button
-                id="tab-imei-tracking"
-                onClick={() => setActiveTab("imei-tracking")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "imei-tracking"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <Barcode className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Theo Dõi IMEI</span>
-              </button>
-              <button
-                id="tab-products"
-                onClick={() => setActiveTab("products")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "products"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <Sliders className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Cấu Hình Sản Phẩm</span>
-              </button>
-              <button
-                id="tab-monthly-plan"
-                onClick={() => setActiveTab("monthly-plan")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "monthly-plan"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <Calendar className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">KHSX Tháng</span>
-              </button>
-              <button
-                id="tab-weekly-report"
-                onClick={() => setActiveTab("weekly-report")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "weekly-report"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <FileText className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Báo cáo Tuần</span>
-              </button>
-              <button
-                id="tab-personnel"
-                onClick={() => setActiveTab("personnel")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "personnel"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "bg-transparent text-slate-400 hover:text-rose-400 hover:bg-slate-800 border border-transparent"
-                }`}
-              >
-                <Users className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Nhân sự & QR</span>
-              </button>
-              <button
-                id="tab-history"
-                onClick={() => setActiveTab("history-data")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "history-data"
-                    ? "bg-rose-600 text-white shadow-lg shadow-rose-900/20 border border-rose-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <History className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Mục tiêu sản xuất năm 2026</span>
-              </button>
-
-              <button
-                id="tab-system"
-                onClick={() => setActiveTab("system-data")}
-                className={`rounded-lg font-semibold transition-all duration-300 flex items-center cursor-pointer ${
-                  isScrolled ? "px-3.5 py-1.5 text-sm gap-2" : "px-5 py-2.5 text-sm gap-2.5"
-                } ${
-                  activeTab === "system-data"
-                    ? "bg-amber-600 text-white shadow-lg shadow-amber-900/20 border border-amber-400 font-black"
-                    : "text-slate-400 hover:text-white hover:bg-slate-900/60 border border-transparent font-bold"
-                }`}
-              >
-                <RefreshCw className={`transition-all duration-300 ${isScrolled ? "w-4.5 h-4.5" : "w-5 h-5"}`} />
-                <span className="tracking-wide">Dữ liệu hệ thống</span>
-              </button>
-            </div>
-            
-            {/* Right: Interactive Filters (Division + Year) */}
-            <div className="flex flex-wrap items-center gap-3 shrink-0 ml-4 py-1.5">
-              {/* Division Selection (DCRO / DCBG) */}
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-1">
-                <span className="text-xs text-slate-400 font-black uppercase pl-2 hidden sm:inline">Bộ phận:</span>
-                <button
-                  id="filter-all"
-                  onClick={() => setFilterDivision("ALL")}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition cursor-pointer ${
-                    filterDivision === "ALL" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  Tất cả
-                </button>
-                <button
-                  id="filter-mln"
-                  onClick={() => setFilterDivision("MLN")}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer ${
-                    filterDivision === "MLN" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <Droplet className="w-3.5 h-3.5 text-cyan-400" /> DCRO
-                </button>
-                <button
-                  id="filter-rma"
-                  onClick={() => setFilterDivision("RMA")}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer ${
-                    filterDivision === "RMA" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <History className="w-3.5 h-3.5 text-amber-400" /> DCRMA
-                </button>
-                <button
-                  id="filter-bg"
-                  onClick={() => setFilterDivision("BG")}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition flex items-center gap-1 cursor-pointer ${
-                    filterDivision === "BG" ? "bg-rose-600 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5 text-orange-500" /> DCBG
-                </button>
-              </div>
-              {/* Year Selection (2025 / 2026) */}
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-1">
-                <span className="text-xs text-slate-400 font-black uppercase pl-2 hidden sm:inline">Năm:</span>
-                <button
-                  id="year-2025"
-                  onClick={() => setSelectedYear(2025)}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition cursor-pointer ${
-                    selectedYear === 2025 ? "bg-slate-700 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  2025
-                </button>
-                <button
-                  id="year-2026"
-                  onClick={() => setSelectedYear(2026)}
-                  className={`px-3 py-1 rounded text-xs font-semibold transition cursor-pointer ${
-                    selectedYear === 2026 ? "bg-slate-700 text-white font-bold" : "text-slate-400 hover:text-white"
-                  }`}
-                >
-                  2026
-                </button>
-              </div>
-              <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-800 rounded-lg p-1">
-                <span className="text-xs text-slate-400 font-black uppercase pl-2 hidden sm:inline">Tháng:</span>
-                <select
-                  value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(Number(e.target.value))}
-                  className="bg-transparent text-white text-xs font-semibold px-2 py-1 outline-none cursor-pointer"
-                >
-                  {Array.from({ length: 12 }).map((_, i) => (
-                    <option key={i+1} value={i+1} className="bg-slate-900 text-white">Tháng {i+1}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-            
-          </div>
-        </div>
-      </div>
-
-      {/* MAIN CONTENT SPACE */}
-      <main className="w-full max-w-[1800px] mx-auto px-4 py-6">
-
-        {/* ACTIVE TAB: DASHBOARD */}
+          {/* ACTIVE TAB: DASHBOARD */}
           {activeTab === "dashboard" && (
     <DashboardTab
       setDashboardSubTab={setDashboardSubTab}
@@ -848,6 +997,113 @@ export default function App() {
       handleDeduplicateLogs={handleDeduplicateLogs}
     />
   )}
+
+        {activeTab === "auto-daily-tracking" && (
+          <AutoDailyTrackingTab
+            productionLogs={productionLogs}
+            monthlyPlan={monthlyPlan}
+            products={products}
+            workers={workers}
+            attendanceLogs={attendanceLogs}
+            filterDivision={filterDivision}
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            setSelectedYear={setSelectedYear}
+            setSelectedMonth={setSelectedMonth}
+            formDate={formDate}
+            formShift={formShift}
+            formSlots={formSlots}
+            formModelItems={formModelItems}
+            formOfficialWorkersRO={formOfficialWorkersRO}
+            formSeasonalWorkersRO={formSeasonalWorkersRO}
+            formOfficialWorkersBG={formOfficialWorkersBG}
+            formSeasonalWorkersBG={formSeasonalWorkersBG}
+            formOfficialWorkersRMA={formOfficialWorkersRMA}
+            formSeasonalWorkersRMA={formSeasonalWorkersRMA}
+            formOfficialCountRO={formOfficialCountRO}
+            formSeasonalCountRO={formSeasonalCountRO}
+            formOfficialCountBG={formOfficialCountBG}
+            formSeasonalCountBG={formSeasonalCountBG}
+            formOfficialCountRMA={formOfficialCountRMA}
+            formSeasonalCountRMA={formSeasonalCountRMA}
+            formAggregates={formAggregates}
+            setFormDate={setFormDate}
+            setActiveTab={setActiveTab}
+            showToastSuccess={showToastSuccess}
+          />
+        )}
+
+        {activeTab === "executive-summary-report" && (
+          <ExecutiveReportTab
+            productionLogs={productionLogs}
+            monthlyPlan={monthlyPlan}
+            products={products}
+            workers={workers}
+            attendanceLogs={attendanceLogs}
+            processedMetrics2026={processedMetrics2026}
+            metrics2025={metrics2025}
+            chartMonthlyScrap={chartMonthlyScrap}
+            chartWeeklyScrap={chartWeeklyScrap}
+            displayMonthlyDclrError={displayMonthlyDclrError}
+            chartWeeklyDclrError={chartWeeklyDclrError}
+            filterDivision={filterDivision}
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            setSelectedYear={setSelectedYear}
+            setSelectedMonth={setSelectedMonth}
+            selectedReportWeek={selectedReportWeek}
+            setSelectedReportWeek={setSelectedReportWeek}
+            formDate={formDate}
+            formShift={formShift}
+            formSlots={formSlots}
+            formModelItems={formModelItems}
+            formOfficialWorkersRO={formOfficialWorkersRO}
+            formSeasonalWorkersRO={formSeasonalWorkersRO}
+            formOfficialWorkersBG={formOfficialWorkersBG}
+            formSeasonalWorkersBG={formSeasonalWorkersBG}
+            formOfficialWorkersRMA={formOfficialWorkersRMA}
+            formSeasonalWorkersRMA={formSeasonalWorkersRMA}
+            formOfficialCountRO={formOfficialCountRO}
+            formSeasonalCountRO={formSeasonalCountRO}
+            formOfficialCountBG={formOfficialCountBG}
+            formSeasonalCountBG={formSeasonalCountBG}
+            formOfficialCountRMA={formOfficialCountRMA}
+            formSeasonalCountRMA={formSeasonalCountRMA}
+            formAggregates={formAggregates}
+            showToastSuccess={showToastSuccess}
+            showToastError={showToastError}
+          />
+        )}
+
+        {activeTab === "daily-briefing" && (
+          <DailyBriefingTab
+            productionLogs={productionLogs}
+            monthlyPlan={monthlyPlan}
+            products={products}
+            workers={workers}
+            attendanceLogs={attendanceLogs}
+            monthlyTargets={monthlyTargets}
+            filterDivision={filterDivision}
+            selectedYear={selectedYear}
+            selectedMonth={selectedMonth}
+            selectedReportWeek={selectedReportWeek}
+            formDate={formDate}
+            formShift={formShift}
+            formSlots={formSlots}
+            formModelItems={formModelItems}
+            formOfficialWorkersRO={formOfficialWorkersRO}
+            formOfficialWorkersBG={formOfficialWorkersBG}
+            formOfficialWorkersRMA={formOfficialWorkersRMA}
+            formOfficialCountRO={formOfficialCountRO}
+            formSeasonalCountRO={formSeasonalCountRO}
+            formOfficialCountBG={formOfficialCountBG}
+            formSeasonalCountBG={formSeasonalCountBG}
+            formOfficialCountRMA={formOfficialCountRMA}
+            formSeasonalCountRMA={formSeasonalCountRMA}
+            formAggregates={formAggregates}
+            showToastSuccess={showToastSuccess}
+          />
+        )}
 
 
           {/* ACTIVE TAB: MONTHLY PLAN */}
@@ -1263,6 +1519,7 @@ export default function App() {
           </div>
         </div>
       </footer>
+      </div>
 
       {/* Global Toast Thông báo Thành Công Supabase */}
       {toastSuccess && (

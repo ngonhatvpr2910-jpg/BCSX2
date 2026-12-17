@@ -92,7 +92,7 @@ const [isScrolled, setIsScrolled] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState<number>(new Date().getMonth() + 1);
   const [laborViewMode, setLaborViewMode] = useState<"daily" | "weekly" | "monthly" | "yearly">("daily");
   const [filterDivision, setFilterDivision] = useState<ProductGroup | "ALL">("ALL");
-  const [activeTab, setActiveTab] = useState<"dashboard" | "logging" | "monthly-plan" | "products" | "analytics" | "history-data" | "system-data" | "weekly-report">("dashboard");
+  const [activeTab, setActiveTab] = useState<"dashboard" | "logging" | "auto-daily-tracking" | "executive-summary-report" | "daily-briefing" | "monthly-plan" | "products" | "analytics" | "history-data" | "system-data" | "weekly-report" | "personnel" | "imei-tracking">("dashboard");
   const [selectedReportWeek, setSelectedReportWeek] = useState<number>(() => {
     const now = new Date();
     const weeks = getYearWeeks(now.getFullYear());
