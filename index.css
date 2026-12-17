@@ -58,13 +58,26 @@ body, html {
   white-space: normal !important;
 }
 
-/* Ensure table headers and cells are highly readable, never wrap tightly or clip */
+/* Ensure table headers and cells are highly readable, never wrap mid-word */
 th, td {
   white-space: normal !important;
-  word-wrap: break-word !important;
-  word-break: break-word !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
   line-height: 1.4 !important;
   padding: 0.75rem 0.75rem !important;
+}
+
+/* Preserve explicit single-line badges, codes, formatted numbers, and nowrap tables */
+th.whitespace-nowrap,
+td.whitespace-nowrap,
+th .whitespace-nowrap,
+td .whitespace-nowrap,
+table.whitespace-nowrap th,
+table.whitespace-nowrap td,
+.whitespace-nowrap {
+  white-space: nowrap !important;
+  word-break: keep-all !important;
+  overflow-wrap: normal !important;
 }
 
 /* Keep form input items extremely well-spaced */
@@ -453,10 +466,14 @@ input, select, textarea {
   color: #0369a1 !important;
 }
 
-/* Force footer total rows to have orange background in light mode */
-.light-theme tfoot td,
-tfoot td {
+/* Force footer total rows to have orange background in light mode unless explicitly styled blue */
+.light-theme tfoot tr:not([class*="a4c2f4"]) td,
+tfoot tr:not([class*="a4c2f4"]) td {
   background-color: #fbcfa5 !important;
+}
+.light-theme tfoot tr[class*="a4c2f4"] td,
+tfoot tr[class*="a4c2f4"] td {
+  background-color: #a4c2f4 !important;
 }
 
 /* Matrix Table Specific Compact Sizing & Layout */
@@ -707,6 +724,30 @@ td.col-delayed-green input::placeholder {
 
 .light-theme .daily-briefing-shell .text-amber-300 {
   color: #fcd34d !important;
+}
+
+/* Restore crisp dark typography inside white KPI summary cards inside blue hero banner */
+.light-theme .daily-briefing-shell .briefing-kpi-card {
+  background-color: #ffffff !important;
+  color: #0f172a !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-slate-600 {
+  color: #475569 !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-slate-900 {
+  color: #0f172a !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-slate-950 {
+  color: #020617 !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-emerald-700 {
+  color: #047857 !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-amber-700 {
+  color: #b45309 !important;
+}
+.light-theme .daily-briefing-shell .briefing-kpi-card .text-rose-700 {
+  color: #be123c !important;
 }
 
 .light-theme .daily-briefing-shell .briefing-toolbar input[type="date"] {

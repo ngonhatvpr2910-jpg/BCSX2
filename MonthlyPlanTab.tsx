@@ -164,7 +164,7 @@ export const MonthlyPlanTab = ({
                 </div>
 
                 {/* Bộ lọc theo ngày, tuần, tháng */}
-                <div className="bg-slate-900/40 p-4 rounded-lg border border-slate-850 flex flex-wrap items-center justify-between gap-4">
+                <div className="bg-slate-900/40 p-4 rounded-lg border border-slate-800 flex flex-wrap items-center justify-between gap-4">
                   <div className="flex items-center gap-2">
                     <Calendar className="w-4 h-4 text-rose-500" />
                     <span className="text-xs font-bold text-slate-300 uppercase tracking-wider font-mono">Bộ lọc thời gian báo cáo:</span>
@@ -278,7 +278,7 @@ export const MonthlyPlanTab = ({
 
                     return (
                       <>
-                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
+                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-800">
                           <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">{planLabel}</div>
                           <div className="text-lg font-black text-white mt-1 font-mono">
                             {(totalPlan || 0).toLocaleString()} <span className="text-xs text-slate-400 font-normal font-sans">SP</span>
@@ -286,7 +286,7 @@ export const MonthlyPlanTab = ({
                           <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Quy đổi: {Math.round(totalPlanEq || 0).toLocaleString()} SP</div>
                         </div>
 
-                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
+                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-800">
                           <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">{actualLabel}</div>
                           <div className="text-lg font-black text-emerald-400 mt-1 font-mono">
                             {(totalActual || 0).toLocaleString()} <span className="text-xs text-emerald-500 font-normal font-sans">SP</span>
@@ -294,12 +294,12 @@ export const MonthlyPlanTab = ({
                           <div className="text-[10px] text-slate-500 mt-0.5 font-mono">Quy đổi: {Math.round(totalActualEq || 0).toLocaleString()} SP</div>
                         </div>
 
-                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
+                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-800">
                           <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">Tỷ Lệ Hoàn Thành</div>
                           <div className="text-lg font-black text-rose-500 mt-1 font-mono">
                             {safePercent}%
                           </div>
-                          <div className="w-full bg-slate-850 rounded-full h-1.5 mt-1.5">
+                          <div className="w-full bg-slate-800 rounded-full h-1.5 mt-1.5">
                             <div 
                               className="bg-rose-500 h-1.5 rounded-full transition-all duration-500" 
                               style={{ width: `${Math.min(100, Math.max(0, safePercent))}%` }}
@@ -307,9 +307,9 @@ export const MonthlyPlanTab = ({
                           </div>
                         </div>
 
-                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-850">
+                        <div className="bg-slate-900/50 p-3 rounded-lg border border-slate-800">
                           <div className="text-[10px] text-slate-400 uppercase font-mono font-semibold">Hao Hụt / Vượt Tiến Độ</div>
-                          <div className={`text-lg font-black mt-1 font-mono ${safeDiff >= 0 ? "text-emerald-400" : "text-rose-450"}`}>
+                          <div className={`text-lg font-black mt-1 font-mono ${safeDiff >= 0 ? "text-emerald-400" : "text-rose-500"}`}>
                             {safeDiff >= 0 ? `+${safeDiff.toLocaleString()}` : safeDiff.toLocaleString()} <span className="text-xs font-normal font-sans text-slate-400">SP</span>
                           </div>
                           <div className="text-[10px] text-slate-500 mt-0.5 font-sans">So với chỉ tiêu ban đầu</div>
@@ -320,7 +320,7 @@ export const MonthlyPlanTab = ({
                 </div>
 
                 {/* Grid Table */}
-                <div className="overflow-x-auto border border-slate-850 rounded-lg overflow-y-auto">
+                <div className="overflow-x-auto border border-slate-800 rounded-lg overflow-y-auto">
                   <table className="w-full text-left border-collapse text-xs whitespace-nowrap">
                     <thead>
                       <tr className="bg-slate-900 text-slate-300 uppercase font-mono text-[10px] tracking-wider border-b border-slate-800 sticky top-0 z-20">
@@ -334,7 +334,7 @@ export const MonthlyPlanTab = ({
                         <th className="py-3 px-4 font-semibold">Tiến độ hoàn thành</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-850 bg-slate-950/20">
+                    <tbody className="divide-y divide-slate-800 bg-slate-950/20">
                       {monthlyPlanExecution.length === 0 ? (
                         <tr key="empty-monthly-execution">
                           <td colSpan={8} className="py-12 text-center text-slate-500 italic font-sans bg-slate-950/40">
@@ -383,7 +383,7 @@ export const MonthlyPlanTab = ({
                               </td>
                               <td className="py-3 px-4">
                                 <div className="flex items-center gap-3">
-                                  <div className="w-24 bg-slate-850 rounded-full h-2">
+                                  <div className="w-24 bg-slate-800 rounded-full h-2">
                                     <div 
                                       className={`h-2 rounded-full transition-all duration-300 ${
                                         isSuccess ? "bg-emerald-500" : "bg-rose-500"

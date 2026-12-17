@@ -93,7 +93,7 @@ export const AnalyticsTab = ({
                         <Info className="w-4 h-4" /> Không thể khởi chạy Trợ lý AI
                       </div>
                       <p>{aiError}</p>
-                      <ul className="list-disc list-inside space-y-1 text-slate-350">
+                      <ul className="list-disc list-inside space-y-1 text-slate-300">
                         <li>Hãy chắc chắn bạn đã cấu hình khóa <strong>GEMINI_API_KEY</strong> trong phần cài đặt <strong>Secrets</strong> của AI Studio.</li>
                         <li>Đội ngũ kỹ thuật SUNHOUSE có thể truy cập mã nguồn để gán biến môi trường thủ công.</li>
                       </ul>

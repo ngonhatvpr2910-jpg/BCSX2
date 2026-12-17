@@ -1435,7 +1435,7 @@ export default function App() {
                               setIsAddPlanModalOpen(false);
                             }
                           }}
-                          className="w-full py-2 bg-slate-800 hover:bg-slate-750 text-slate-300 hover:text-white border border-slate-700 hover:border-slate-600 rounded text-xs font-semibold transition cursor-pointer text-center font-sans"
+                          className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white border border-slate-700 hover:border-slate-600 rounded text-xs font-semibold transition cursor-pointer text-center font-sans"
                           id="btn-add-all-unplanned"
                         >
                           Thêm nhanh tất cả ({unplanned.length})

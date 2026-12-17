@@ -357,14 +357,14 @@ export function getCanonicalProductKey(prodOrId: any, prodList: any[] = []): str
   if (found) {
     const code = getProductModelCode(found.name, found.code);
     resolvedKey = code ? code.toUpperCase() : (found.code ? cleanModelCode(found.code) : String(found.id).trim().toUpperCase());
+    if (c && resolvedKey) {
+      canonicalKeyCache.set(c, resolvedKey);
+    }
   } else {
     const directExtracted = getProductModelCode(c);
     resolvedKey = directExtracted ? directExtracted.toUpperCase() : cleanModelCode(c);
   }
 
-  if (c && resolvedKey) {
-    canonicalKeyCache.set(c, resolvedKey);
-  }
   return resolvedKey;
 }
 
@@ -382,6 +382,13 @@ export function isSameProduct(id1?: string, id2?: string, prodList: any[] = []):
   const k1 = getCanonicalProductKey(id1, prodList);
   const k2 = getCanonicalProductKey(id2, prodList);
   return Boolean(k1 && k2 && k1 === k2);
+}
+
+// Nhận diện các ID nội bộ dạng kỹ thuật (mln-05, bg-01, rma-02, prod-new-..., prod-excel-..., log-...)
+export function isRawInternalProductId(val?: string | null): boolean {
+  if (!val || typeof val !== "string") return false;
+  const s = val.trim();
+  return /^(mln|bg|rma)-\d+$|^prod-(new|excel|restored)-|^(log-|restored_log_|restored-log-)/i.test(s);
 }
 
 // Nhận diện các bản ghi sản phẩm bị lỗi sinh ra từ dòng Nhật ký ca (ID/Mã bắt đầu bằng log-... hoặc restored_log_...)

@@ -23,7 +23,7 @@ import {
   Presentation,
   X,
 } from 'lucide-react';
-import { INDUSTRIAL_STANDARDS } from './data';
+import { INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from './data';
 import {
   AttendanceRecord,
   ProductDefinition,
@@ -33,7 +33,10 @@ import {
 } from './types';
 import {
   FormModelItem,
+  getProductModelCode,
   getStandardYearWeeks,
+  isCorruptedLogProduct,
+  isRawInternalProductId,
   isSameProduct,
   resolveLogEquivalentFactor,
 } from './appUtils';
@@ -588,19 +591,50 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         }
       >();
 
+      const catalogPool = [...products, ...SUNHOUSE_PRODUCTS];
+      const logFallbackNameByProdId = new Map<string, string>();
+      productionLogs.forEach((l) => {
+        if (l.productId && l.productName && !isCorruptedLogProduct({ id: l.productId, name: l.productName })) {
+          if (!logFallbackNameByProdId.has(l.productId)) {
+            logFallbackNameByProdId.set(l.productId, l.productName);
+          }
+        }
+      });
+
       const resolveCanonicalProduct = (
         rawProdId: string,
         fallbackName?: string,
         fallbackGroup?: ProductGroup
       ) => {
-        const match =
+        const effectiveFallbackName = fallbackName || logFallbackNameByProdId.get(rawProdId);
+        const directMatch =
           products.find((p) => p.id === rawProdId) ||
-          products.find((p) => isSameProduct(p.id, rawProdId, products));
-        const grp = match ? getGroupForProd(match) : fallbackGroup || 'RO';
-        const key = match ? match.id : rawProdId;
-        const code = (match?.code || fallbackName || rawProdId).trim();
-        const name = (match?.name || fallbackName || rawProdId).trim();
-        return { key, match, grp: grp === 'MLN' ? ('RO' as const) : grp, code, name };
+          products.find((p) => isSameProduct(p.id, rawProdId, catalogPool));
+        const catalogMatch =
+          directMatch ||
+          SUNHOUSE_PRODUCTS.find((p) => p.id === rawProdId) ||
+          SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, rawProdId, catalogPool)) ||
+          (effectiveFallbackName
+            ? products.find((p) => isSameProduct(p.id, effectiveFallbackName, catalogPool)) ||
+              SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, effectiveFallbackName, catalogPool))
+            : undefined);
+        const canonicalInProducts = catalogMatch
+          ? products.find((p) => p.id === catalogMatch.id || isSameProduct(p.id, catalogMatch.id, catalogPool)) || catalogMatch
+          : undefined;
+        const grp = canonicalInProducts ? getGroupForProd(canonicalInProducts) : fallbackGroup || 'RO';
+        const key = canonicalInProducts ? canonicalInProducts.id : rawProdId;
+        const extractedFromFallback = effectiveFallbackName ? getProductModelCode(effectiveFallbackName) : '';
+        const code = (
+          canonicalInProducts?.code ||
+          (extractedFromFallback && !isRawInternalProductId(extractedFromFallback) ? extractedFromFallback : '') ||
+          effectiveFallbackName ||
+          rawProdId
+        ).trim();
+        const name = (canonicalInProducts?.name || effectiveFallbackName || rawProdId).trim();
+        const isOrphanRawId =
+          !canonicalInProducts &&
+          (isCorruptedLogProduct({ id: rawProdId, code, name }) || isRawInternalProductId(code));
+        return { key, match: canonicalInProducts, grp: grp === 'MLN' ? ('RO' as const) : grp, code, name, isOrphanRawId };
       };
 
       const matchesDivisionFilter = (grp: 'RO' | 'BG' | 'RMA') => {
@@ -615,6 +649,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         const qty = Number(dayRec[dayNum]) || 0;
         if (qty <= 0) return;
         const info = resolveCanonicalProduct(prodId);
+        if (info.isOrphanRawId) return;
         if (!matchesDivisionFilter(info.grp)) return;
         const existing = prodBucket.get(info.key);
         if (existing) {
@@ -932,13 +967,16 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
     const matchesDivGroup = (grp: 'RO' | 'BG' | 'RMA') => activeGroups.includes(grp);
 
     // 1. Sum monthlyPlan for the selected month & division
+    const monthCatalogPool = [...products, ...SUNHOUSE_PRODUCTS];
     let totalPlanFromMonthly = 0;
     const mPlan = monthlyPlan[ymKey] || {};
     Object.entries(mPlan).forEach(([prodId, dayRec]) => {
       if (!dayRec || typeof dayRec !== 'object') return;
       const match =
         products.find((p) => p.id === prodId) ||
-        products.find((p) => isSameProduct(p.id, prodId, products));
+        products.find((p) => isSameProduct(p.id, prodId, monthCatalogPool)) ||
+        SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, monthCatalogPool));
+      if (!match && isRawInternalProductId(prodId)) return;
       const grp = match ? getGroupForProd(match) : 'RO';
       if (!matchesDivGroup(grp)) return;
       for (let d = 1; d <= daysInMonth; d++) {
@@ -964,7 +1002,8 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         formModelItems.forEach((item) => {
           const match =
             products.find((p) => p.id === item.productId) ||
-            products.find((p) => isSameProduct(p.id, item.productId, products));
+            products.find((p) => isSameProduct(p.id, item.productId, monthCatalogPool)) ||
+            SUNHOUSE_PRODUCTS.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, monthCatalogPool));
           const grp = match ? getGroupForProd(match) : 'RO';
           if (!matchesDivGroup(grp)) return;
           const hasSavedShift = rawLogs.some(

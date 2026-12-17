@@ -500,7 +500,7 @@ export const DashboardTab = ({
                           </div>
                         </div>
                         <span className={`font-semibold px-2 py-0.2 rounded text-[10px] ${
-                          log.productGroup === "MLN" ? "bg-cyan-940 text-cyan-400 border border-cyan-800" : "bg-orange-950 text-orange-400 border border-orange-850"
+                          log.productGroup === "MLN" ? "bg-cyan-950 text-cyan-400 border border-cyan-800" : "bg-orange-950 text-orange-400 border border-orange-800"
                         }`}>
                           {log.productGroup === "MLN" ? "DCRO" : log.productGroup === "RMA" ? "DCRMA" : "DCBG"}
                         </span>
@@ -508,7 +508,7 @@ export const DashboardTab = ({
 
                       <div className="space-y-1">
                         <div className="font-semibold text-white">{log.productName}</div>
-                        <div className="text-slate-450 text-[11px] font-mono">{log.lineName}</div>
+                        <div className="text-slate-400 text-[11px] font-mono">{log.lineName}</div>
                       </div>
 
                       <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between text-xs">
@@ -524,7 +524,7 @@ export const DashboardTab = ({
                         </div>
                       </div>
 
-                      <div className="text-[10px] text-slate-500 font-mono text-right mt-1 pt-1 border-t border-slate-850/50">
+                      <div className="text-[10px] text-slate-500 font-mono text-right mt-1 pt-1 border-t border-slate-800/50">
                         Technician: {log.technicianName}
                       </div>
                     </div>
@@ -537,7 +537,7 @@ export const DashboardTab = ({
               {/* QUẢN LÝ BIỆN PHÁP CẢNH BÁO */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-slate-900/30 p-4 rounded-xl border border-amber-900/40 flex items-start gap-3">
-                  <div className="bg-amber-950 p-2 rounded-lg border border-amber-805 text-amber-500 shrink-0">
+                  <div className="bg-amber-950 p-2 rounded-lg border border-amber-800 text-amber-500 shrink-0">
                     <Flame className="w-5 h-5 text-amber-500" />
                   </div>
                   <div className="space-y-1">
@@ -572,7 +572,7 @@ export const DashboardTab = ({
                       <h4 className="text-sm font-semibold text-white">Theo Dõi Thiệt hại Giá Trị Hàng Hỏng Theo Tháng (Scrap Value)</h4>
                       <p className="text-xs text-slate-400">Thống kê giá trị tổn hao hàng hỏng của dây chuyền bám sát sổ sách theo từng tháng</p>
                     </div>
-                    <span className="px-2.5 py-1 bg-rose-950 text-rose-450 text-[10px] font-mono border border-rose-800 rounded">
+                    <span className="px-2.5 py-1 bg-rose-950 text-rose-400 text-[10px] font-mono border border-rose-800 rounded">
                       Monthly Scrap Metric
                     </span>
                   </div>
@@ -601,7 +601,7 @@ export const DashboardTab = ({
                       <h4 className="text-sm font-semibold text-white">Theo Dõi Hàng Hỏng Theo Tuần</h4>
                       <p className="text-xs text-slate-400">Tổn thất chi tiết từng tuần sản xuất (VND)</p>
                     </div>
-                    <span className="px-2.5 py-1 bg-rose-950 text-rose-450 text-[10px] font-mono border border-rose-800 rounded">
+                    <span className="px-2.5 py-1 bg-rose-950 text-rose-400 text-[10px] font-mono border border-rose-800 rounded">
                       Weekly Metric
                     </span>
                   </div>
@@ -688,21 +688,21 @@ export const DashboardTab = ({
 
                 {/* BIỂU MẪU EXCEL 1 */}
                 <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-900/30">
-                  <div className="bg-slate-900 px-4 py-2 border-b border-slate-850 text-xs font-bold text-white flex justify-between items-center">
+                  <div className="bg-slate-900 px-4 py-2 border-b border-slate-800 text-xs font-bold text-white flex justify-between items-center">
                     <span className="text-rose-400 font-mono">I. BÁO CÁO HÀNG HỎNG SẢN XUẤT {filterDivision === "ALL" ? "( PHÂN XƯỞNG )" : filterDivision === "MLN" ? "DCRO" : filterDivision === "BG" ? "DCBG" : filterDivision}</span>
                     <span className="text-[10px] text-slate-500">Mã: IE-SCR-2026</span>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <tbody>
-                        <tr key="scr-week-header" className="bg-slate-900/30 text-slate-400 font-semibold border-b border-slate-850 font-mono">
+                        <tr key="scr-week-header" className="bg-slate-900/30 text-slate-400 font-semibold border-b border-slate-800 font-mono">
                           {displayWeeklyScrap.map(w => (
-                            <td key={`tb2-w-${w.week}`} className="py-2.5 px-2 text-center border-l border-slate-850 font-semibold">{w.week}</td>
+                            <td key={`tb2-w-${w.week}`} className="py-2.5 px-2 text-center border-l border-slate-800 font-semibold">{w.week}</td>
                           ))}
                         </tr>
-                        <tr key="scr-week-values" className="border-b border-slate-850 text-slate-350 font-mono">
+                        <tr key="scr-week-values" className="border-b border-slate-800 text-slate-300 font-mono">
                           {displayWeeklyScrap.map((w, idx) => (
-                            <td key={`tb2-wv-${w.week}`} className="py-1 px-1 border-l border-slate-850">
+                            <td key={`tb2-wv-${w.week}`} className="py-1 px-1 border-l border-slate-800">
                               <input 
                                 type="number" 
                                 value={w.scrapCost === null || Number.isNaN(Number(w.scrapCost)) ? "" : w.scrapCost}
@@ -720,21 +720,21 @@ export const DashboardTab = ({
 
                 {/* BIỂU MẪU EXCEL 2 */}
                 <div className="border border-slate-800 rounded-lg overflow-hidden bg-slate-900/30">
-                  <div className="bg-slate-900 px-4 py-2 border-b border-slate-850 text-xs font-bold text-white flex justify-between items-center">
+                  <div className="bg-slate-900 px-4 py-2 border-b border-slate-800 text-xs font-bold text-white flex justify-between items-center">
                     <span className="text-rose-400 font-mono">II. TỈ LỆ LỖI THAO TÁC SẢN XUẤT {filterDivision === "ALL" ? "PHÂN XƯỞNG" : filterDivision === "MLN" ? "DCRO" : filterDivision === "BG" ? "DCBG" : filterDivision}</span>
                     <span className="text-[10px] text-slate-500">Mã: IE-ERR-2026</span>
                   </div>
                   <div className="overflow-x-auto">
                     <table className="w-full text-left border-collapse text-xs">
                       <tbody>
-                        <tr key="err-week-header" className="bg-slate-900/30 text-slate-400 font-semibold border-b border-slate-850 font-mono">
+                        <tr key="err-week-header" className="bg-slate-900/30 text-slate-400 font-semibold border-b border-slate-800 font-mono">
                           {displayWeeklyDclrError.map(w => (
-                            <td key={`tb3-w-${w.week}`} className="py-2.5 px-2 text-center border-l border-slate-850 font-semibold">{w.week}</td>
+                            <td key={`tb3-w-${w.week}`} className="py-2.5 px-2 text-center border-l border-slate-800 font-semibold">{w.week}</td>
                           ))}
                         </tr>
-                        <tr key="err-week-values" className="border-b border-slate-850 text-slate-350 font-mono">
+                        <tr key="err-week-values" className="border-b border-slate-800 text-slate-300 font-mono">
                           {displayWeeklyDclrError.map((w, idx) => (
-                            <td key={`tb3-wv-${w.week}`} className={`py-1 px-1 border-l border-slate-850 ${
+                            <td key={`tb3-wv-${w.week}`} className={`py-1 px-1 border-l border-slate-800 ${
                               w.errorRate === null ? "" :
                               w.errorRate > 3 ? "bg-rose-950/20" :
                               w.errorRate < 2 ? "bg-emerald-950/20" : ""
@@ -746,7 +746,7 @@ export const DashboardTab = ({
                                 onChange={(e) => updateDclrErrorMetric("weekly", w.week, e.target.value)}
                                 className={`w-full min-w-[50px] bg-transparent text-center outline-none p-1 rounded font-semibold text-[11px] hover:bg-slate-800/50 focus:bg-slate-800 ${
                                   w.errorRate === null ? "text-slate-500" :
-                                  w.errorRate > 3 ? "text-rose-450" : "text-emerald-400"
+                                  w.errorRate > 3 ? "text-rose-400" : "text-emerald-400"
                                 }`}
                                 placeholder="—"
                               />

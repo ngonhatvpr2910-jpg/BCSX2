@@ -19,7 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { INDUSTRIAL_STANDARDS } from './data';
+import { INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from './data';
 import {
   AttendanceRecord,
   ProductDefinition,
@@ -495,11 +495,13 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
     const monthPlanObj = monthlyPlan[yearMonthKey];
     if (!monthPlanObj) return { total, ro, bg, rma };
 
+    const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
     Object.entries(monthPlanObj).forEach(([planProdId, dayRecord]) => {
       if (!dayRecord || typeof dayRecord !== 'object') return;
       const prodDef =
         products.find((p) => p.id === planProdId) ||
-        products.find((p) => isSameProduct(p.id, planProdId, products));
+        products.find((p) => isSameProduct(p.id, planProdId, trackingPool)) ||
+        SUNHOUSE_PRODUCTS.find((p) => p.id === planProdId || isSameProduct(p.id, planProdId, trackingPool));
       const group = getGroupForProductDef(prodDef || { id: planProdId, code: planProdId });
 
       const factor = resolveLogEquivalentFactor(
@@ -535,12 +537,17 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
 
   // Check if live Shift Logging form currently has unsaved data for a specific group
   const formLiveHasData = useMemo(() => {
-    const hasModelOutput = (grp: 'RO' | 'BG' | 'RMA') =>
-      formModelItems.some((item) => {
-        const p = products.find((x) => x.id === item.productId);
+    const hasModelOutput = (grp: 'RO' | 'BG' | 'RMA') => {
+      const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
+      return formModelItems.some((item) => {
+        const p =
+          products.find((x) => x.id === item.productId) ||
+          products.find((x) => isSameProduct(x.id, item.productId, trackingPool)) ||
+          SUNHOUSE_PRODUCTS.find((x) => isSameProduct(x.id, item.productId, trackingPool));
         if (getGroupForProductDef(p) !== grp) return false;
         return Object.values(item.hourlyActuals || {}).some((v) => (Number(v) || 0) > 0);
       });
+    };
 
     return {
       RO:

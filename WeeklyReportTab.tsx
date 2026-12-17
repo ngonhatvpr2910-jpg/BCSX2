@@ -68,7 +68,7 @@ export const WeeklyReportTab = ({
 
                   <button 
                     onClick={handleExportWeeklyExcel}
-                    className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:0 text-white rounded-lg text-sm font-black transition cursor-pointer shadow-lg shadow-emerald-900/20 border border-emerald-400"
+                    className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-black transition cursor-pointer shadow-lg shadow-emerald-900/20 border border-emerald-400"
                   >
                     <Download className="w-4 h-4" /> XUẤT EXCEL
                   </button>
@@ -122,7 +122,7 @@ export const WeeklyReportTab = ({
                         <tr key={idx} className="hover:bg-slate-50 transition-colors group">
                           <td className="px-3 py-2 border-r border-slate-200 text-center text-black font-mono sticky left-0 z-10 bg-white group-hover:bg-slate-50">{idx + 1}</td>
                           <td className="px-3 py-2 border-r border-slate-200 text-black font-bold font-mono sticky left-[40px] z-10 bg-white group-hover:bg-slate-50">{row.product.code}</td>
-                          <td className="px-3 py-2 border-r border-slate-200 text-black font-medium sticky left-[140px] z-10 bg-white group-hover:bg-slate-50 line-clamp-1">{row.product.name}</td>
+                          <td className="px-3 py-2 border-r border-slate-200 text-black font-medium sticky left-[140px] z-10 bg-white group-hover:bg-slate-50">{row.product.name}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center text-black">{row.product.unit || "Cái"}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center text-amber-600 font-bold font-mono">{row.product.factor?.toFixed(2)}</td>
                           
@@ -300,7 +300,7 @@ export const WeeklyReportTab = ({
                           // unless today's achievement is the primary indicator user wants.
                           // Based on "ngày đạt thì tuần đạt", but "lũy kế không đạt thì chưa đạt":
                           const status = isCumulativeAchieved ? "ĐẠT KẾ HOẠCH" : "CHƯA ĐẠT KẾ HOẠCH";
-                          const color = isCumulativeAchieved ? "0/20 text-emerald-400" : "bg-rose-500/20 text-rose-500";
+                          const color = isCumulativeAchieved ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-500";
                           
                           return (
                             <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${color}`}>
@@ -320,7 +320,7 @@ export const WeeklyReportTab = ({
                               return `${avgPercent.toFixed(1)}%`;
                             })()}
                           </span>
-                          <span className="text-white/60 font-bold font-mono text-[10px]">
+                          <span className="text-slate-500 font-bold font-mono text-[10px]">
                             {(() => {
                               const totalMandays = weeklyReportData.grandTotal.workers;
                               const avgDots = totalMandays > 0 ? (weeklyReportData.grandTotal.actualEq / totalMandays) : 0;
@@ -357,7 +357,7 @@ export const WeeklyReportTab = ({
                         <span className="text-[10px] font-mono">TH (Thực tế)</span>
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <div className="w-2.5 h-2.5 rounded-full 0"></div>
+                        <div className="w-2.5 h-2.5 rounded-full bg-emerald-500"></div>
                         <span className="text-[10px] font-mono">NSLĐ (%)</span>
                       </div>
                     </div>

@@ -1,6 +1,6 @@
-import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks } from "./appUtils";
+import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct } from "./appUtils";
 import * as XLSX from "xlsx";
-import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS } from "./data";
+import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
 import React, { useMemo } from 'react';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
@@ -235,7 +235,9 @@ export const ImeiTrackingTab = ({
                       <tbody className="divide-y divide-slate-800">
                         {filteredScannedImeis.length > 0 ? (
                           filteredScannedImeis.map((item) => {
-                            const prod = products.find(p => p.id === item.productId);
+                            const imeiPool = [...products, ...SUNHOUSE_PRODUCTS];
+                            const prod = products.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool))
+                              || SUNHOUSE_PRODUCTS.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool));
                             return (
                               <tr key={item.id} className="hover:bg-slate-900/50 transition">
                                 <td className="p-3 text-sm text-slate-300 font-mono">
@@ -356,7 +358,9 @@ export const ImeiTrackingTab = ({
                       <tbody className="divide-y divide-slate-800">
                         {filteredDeclaredImeis.length > 0 ? (
                           filteredDeclaredImeis.map((item, index) => {
-                            const prod = products.find(p => p.id === item.productId);
+                            const imeiPool = [...products, ...SUNHOUSE_PRODUCTS];
+                            const prod = products.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool))
+                              || SUNHOUSE_PRODUCTS.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool));
                             const isAlreadyScanned = scannedImeis.some(s => s.imei === item.imei);
                             return (
                               <tr key={`${item.imei}-${index}`} className="hover:bg-slate-900/50 transition">
@@ -524,7 +528,9 @@ export const ImeiTrackingTab = ({
                         <button
                           onClick={() => {
                             const dataToExport = filteredComparisonRecords.map(r => {
-                              const prod = products.find(p => p.id === r.productId);
+                              const imeiPool = [...products, ...SUNHOUSE_PRODUCTS];
+                              const prod = products.find(p => p.id === r.productId || isSameProduct(p.id, r.productId, imeiPool))
+                                || SUNHOUSE_PRODUCTS.find(p => p.id === r.productId || isSameProduct(p.id, r.productId, imeiPool));
                               const statusText = r.status === "matched" ? "Đã khớp (Đã sản xuất)" :
                                                  r.status === "missing" ? "Thiếu (Chưa quét)" : "Quét ngoài KHSX";
                               return {
@@ -568,7 +574,9 @@ export const ImeiTrackingTab = ({
                       <tbody className="divide-y divide-slate-800">
                         {filteredComparisonRecords.length > 0 ? (
                           filteredComparisonRecords.map((item, idx) => {
-                            const prod = products.find(p => p.id === item.productId);
+                            const imeiPool = [...products, ...SUNHOUSE_PRODUCTS];
+                            const prod = products.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool))
+                              || SUNHOUSE_PRODUCTS.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, imeiPool));
                             return (
                               <tr key={`${item.imei}-${idx}`} className="hover:bg-slate-900/50 transition">
                                 <td className="p-3 text-sm text-slate-100 font-mono font-bold">

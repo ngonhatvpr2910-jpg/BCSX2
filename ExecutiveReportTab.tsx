@@ -43,7 +43,7 @@ import {
   Building,
   Sparkles,
 } from 'lucide-react';
-import { INDUSTRIAL_STANDARDS } from './data';
+import { INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from './data';
 import {
   AttendanceRecord,
   MonthlyDclreErrorRate,
@@ -537,9 +537,11 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     if (mPlan) {
       Object.entries(mPlan).forEach(([prodId, dayRec]) => {
         if (!dayRec || typeof dayRec !== 'object') return;
+        const execPool = [...products, ...SUNHOUSE_PRODUCTS];
         const pDef =
           products.find((p) => p.id === prodId) ||
-          products.find((p) => isSameProduct(p.id, prodId, products));
+          products.find((p) => isSameProduct(p.id, prodId, execPool)) ||
+          SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, execPool));
         if (getGroupForProd(pDef || { id: prodId, code: prodId }) !== line) return;
         const qty = Number(dayRec[dayNum]) || 0;
         if (qty > 0) {
@@ -638,7 +640,11 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     if (dateStr === formDate) {
       const hasSaved = rawLogs.some((l) => l.shift === formShift && getGroupForLog(l) === line);
       const formHasModel = formModelItems.some((item) => {
-        const p = products.find((x) => x.id === item.productId);
+        const execPool = [...products, ...SUNHOUSE_PRODUCTS];
+        const p =
+          products.find((x) => x.id === item.productId) ||
+          products.find((x) => isSameProduct(x.id, item.productId, execPool)) ||
+          SUNHOUSE_PRODUCTS.find((x) => isSameProduct(x.id, item.productId, execPool));
         return (
           getGroupForProd(p) === line &&
           Object.values(item.hourlyActuals || {}).some((v) => (Number(v) || 0) > 0)
@@ -1405,12 +1411,14 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       };
 
       if (mPlan) {
+        const planPool = [...products, ...SUNHOUSE_PRODUCTS];
         Object.entries(mPlan).forEach(([prodId, dayRec]) => {
           const qty = Number(dayRec?.[dNum]) || 0;
           if (qty <= 0) return;
           const pDef =
             products.find((p) => p.id === prodId) ||
-            products.find((p) => isSameProduct(p.id, prodId, products));
+            products.find((p) => isSameProduct(p.id, prodId, planPool)) ||
+            SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, planPool));
           const grp = getGroupForProd(pDef || { id: prodId, code: prodId });
           const label = formatShortModelLabel(pDef?.name || prodId, pDef?.code || prodId);
           if (grp === 'BG') pushPlanItem(bgItems, label, qty);
@@ -1424,7 +1432,10 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       dayLogs.forEach((l) => {
         const qty = Number(l.planQty) || 0;
         if (qty <= 0) return;
-        const pDef = products.find((p) => isSameProduct(p.id, l.productId, products));
+        const logPool = [...products, ...SUNHOUSE_PRODUCTS];
+        const pDef =
+          products.find((p) => isSameProduct(p.id, l.productId, logPool)) ||
+          SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, l.productId, logPool));
         const grp = getGroupForLog(l);
         const label = formatShortModelLabel(
           pDef?.name || l.productName || l.productId,

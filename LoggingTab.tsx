@@ -1,6 +1,6 @@
 import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
 import * as XLSX from "xlsx";
-import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS } from "./data";
+import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
 import React, { useMemo, useState } from 'react';
 import {
   LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
@@ -450,12 +450,17 @@ export const LoggingTab = ({
                           {activeFormModelItems
                             .filter((item) => {
                               if (filterDivision === "ALL") return true;
-                              const p = products.find((x) => x.id === item.productId);
+                              const pool = [...products, ...SUNHOUSE_PRODUCTS];
+                              const p = products.find((x) => x.id === item.productId || isSameProduct(x.id, item.productId, pool));
                               if (!p) return true;
                               return p.group === filterDivision;
                             })
                             .map((item, idx) => {
-                              const prodDef = products.find((p) => p.id === item.productId) || products[0];
+                              const pool = [...products, ...SUNHOUSE_PRODUCTS];
+                              const prodDef =
+                                products.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, pool)) ||
+                                SUNHOUSE_PRODUCTS.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, pool)) ||
+                                products[0];
                               if (!prodDef) return null;
                               // Tính chính xác tổng sản lượng thực tế theo danh sách khung giờ hợp lệ
                               const modelActual = formSlots.length > 0
@@ -687,7 +692,7 @@ export const LoggingTab = ({
                             </td>
                             {formSlots.map(slot => {
                               const sum = activeFormModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId) || products[0]).group === filterDivision)
+                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
                                 .reduce((acc, item) => acc + (item.hourlyActuals[slot] || 0), 0);
                               return <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 min-w-[45px] w-[45px] text-center font-bold">{sum || 0}</td>
                             })}
@@ -704,9 +709,9 @@ export const LoggingTab = ({
                             {formSlots.map(slot => {
                               let sumEq = 0;
                               formModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId) || products[0]).group === filterDivision)
+                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
                                 .forEach(item => {
-                                const p = products.find(x => x.id === item.productId) || products[0];
+                                const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                 const factor = Number(p?.factor) || 1;
                                 sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * factor);
                               });
@@ -726,7 +731,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEq = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   const isRMA = p.group === "RMA" || (p.group === "MLN" && (p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma")));
                                   if (p.group === "MLN" && !isRMA) {
                                     sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
@@ -749,7 +754,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEq = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   if (p.group === "BG") {
                                     sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
                                   }
@@ -771,7 +776,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEq = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   const isRMA = p.group === "RMA" || (p.group === "MLN" && (p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma")));
                                   if (isRMA) {
                                     sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
@@ -792,7 +797,7 @@ export const LoggingTab = ({
                             <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
                             {formSlots.map(slot => {
                               const sumActual = formModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId) || products[0]).group === filterDivision)
+                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
                                 .reduce((acc, item) => acc + (Number(item.hourlyActuals[slot]) || 0), 0);
                               const safePlanQty = Number(displayTotalPlanQty) || 0;
                               const hourlyPlan = safePlanQty / (formSlots.length || 1);
@@ -829,7 +834,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEqRO = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   if (!p) return;
                                   if (p.group === "MLN") {
                                     sumEqRO += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
@@ -861,7 +866,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEqRMA = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   if (!p) return;
                                   const isRMA = p.group === "RMA" || 
                                                 (p.group === "MLN" && (
@@ -899,7 +904,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEqBG = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   if (p.group === "BG") {
                                     sumEqBG += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                   }
@@ -930,7 +935,7 @@ export const LoggingTab = ({
                               {formSlots.map(slot => {
                                 let sumEqCombined = 0;
                                 formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId) || products[0];
+                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
                                   sumEqCombined += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
                                 });
                                 const workersCombined = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0) + (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0) + (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
@@ -1351,12 +1356,12 @@ export const LoggingTab = ({
                   </div>
 
                   <span className="text-[11px] font-mono text-sky-400 border border-slate-800 px-2 py-1 rounded bg-slate-900">
-                    Quy mô: <span className="font-bold">{productionLogs.length} bản ghi</span> | <span className="font-bold text-rose-455">{dailySummaries.length} ngày</span>
+                    Quy mô: <span className="font-bold">{productionLogs.length} bản ghi</span> | <span className="font-bold text-rose-400">{dailySummaries.length} ngày</span>
                   </span>
                 </div>
 
                 {/* SUB-TABS SELECTOR & LOCAL DIVISION FILTER */}
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-900/30 p-2 rounded-lg border border-slate-850/60">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-900/30 p-2 rounded-lg border border-slate-800/60">
                   <div className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
@@ -1469,7 +1474,7 @@ export const LoggingTab = ({
                               <th className="py-2.5 px-3 text-center">Thao tác</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-850">
+                          <tbody className="divide-y divide-slate-800">
                             {productionLogs.length === 0 ? (
                               <tr key="empty-logs">
                                 <td colSpan={9} className="py-8 text-center text-slate-500 font-sans italic">
@@ -1506,7 +1511,7 @@ export const LoggingTab = ({
                                             return (
                                               <span
                                                 key={slot}
-                                                className="text-[9px] bg-slate-950 px-1.5 py-0.2 rounded border border-slate-800 text-slate-450 font-mono"
+                                                className="text-[9px] bg-slate-950 px-1.5 py-0.2 rounded border border-slate-800 text-slate-400 font-mono"
                                                 title={`Khung giờ ${slot}: ${val}`}
                                               >
                                                 {slot}: <span className="text-sky-400 font-extrabold">{val}</span>
@@ -1545,7 +1550,7 @@ export const LoggingTab = ({
                                       </button>
                                       <button
                                         onClick={() => handleDeleteLog(log.id)}
-                                        className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-955 bg-transparent border border-transparent transition cursor-pointer"
+                                        className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-950 bg-transparent border border-transparent transition cursor-pointer"
                                         title="Xóa dòng nhật ký"
                                       >
                                         <Trash2 className="w-4 h-4 inline-block" />
@@ -1606,7 +1611,7 @@ export const LoggingTab = ({
                       </div>
 
                       {/* HOURLY DISTRIBUTION VISUAL GRAPH */}
-                      <div className="h-[380px] bg-slate-1000 p-3.5 rounded-lg border border-slate-850 flex flex-col">
+                      <div className="h-[380px] bg-slate-950 p-3.5 rounded-lg border border-slate-800 flex flex-col">
                         <h4 className="text-slate-300 text-[11px] font-semibold font-mono uppercase mb-3 text-center flex items-center justify-center gap-1.5 shrink-0">
                           <Clock className="w-4 h-4 text-rose-500" />
                           Phân bổ sản lượng lắp ráp theo khung giờ 1h / ca làm việc {recordsFilterDate !== "ALL" ? `- Ngày ${recordsFilterDate}` : "(Sát thực các ngày)"}
@@ -1642,7 +1647,7 @@ export const LoggingTab = ({
                       </div>
 
                       {/* MATRIX HOURLY TABLE */}
-                      <div className="overflow-x-auto overflow-y-auto border border-slate-850/60 rounded-lg">
+                      <div className="overflow-x-auto overflow-y-auto border border-slate-800/60 rounded-lg">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900/80 border-b border-slate-800 text-slate-400 font-mono text-[9px] uppercase sticky top-0 backdrop-blur">
@@ -1661,7 +1666,7 @@ export const LoggingTab = ({
                               <th className="py-2.5 px-2 text-right text-rose-400">Tổng</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-850 font-mono text-[11px]">
+                          <tbody className="divide-y divide-slate-800 font-mono text-[11px]">
                             {(() => {
                               const filteredLogs = productionLogs.filter((log) => {
                                 const matchDate = recordsFilterDate === "ALL" || log.date === recordsFilterDate;
@@ -1703,37 +1708,37 @@ export const LoggingTab = ({
                                         {log.date} | {log.lineName} | {log.shift.split(" ")[0]}
                                       </div>
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h08_09 > 0 ? h08_09 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h09_10 > 0 ? h09_10 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h10_11 > 0 ? h10_11 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h11_12 > 0 ? h11_12 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h13_14 > 0 ? h13_14 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h14_15 > 0 ? h14_15 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h15_16 > 0 ? h15_16 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h16_17 > 0 ? h16_17 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h17_18 > 0 ? h17_18 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h18_19 > 0 ? h18_19 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-1000 text-sky-400 font-bold border-r border-slate-900">
+                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
                                       {h19_20 > 0 ? h19_20 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
                                     </td>
                                     <td className="py-2.5 px-2 text-right font-bold text-white text-[11px]">
@@ -1767,7 +1772,7 @@ export const LoggingTab = ({
                       transition={{ duration: 0.15 }}
                       className="space-y-4"
                     >
-                      <div className="overflow-x-auto overflow-y-auto border border-slate-850 rounded-lg">
+                      <div className="overflow-x-auto overflow-y-auto border border-slate-800 rounded-lg">
                         <table className="w-full text-left border-collapse text-xs">
                           <thead>
                             <tr className="bg-slate-900 border-b border-slate-700 text-slate-300 font-black text-xs uppercase tracking-wider sticky top-0 backdrop-blur shadow-sm">
@@ -1781,7 +1786,7 @@ export const LoggingTab = ({
                               <th className="py-3 px-3 text-center">Năng suất b.quân ngày</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-slate-850">
+                          <tbody className="divide-y divide-slate-800">
                             {dailySummaries.length === 0 ? (
                               <tr key="empty-daily">
                                 <td colSpan={8} className="py-8 text-center text-slate-500 font-sans italic">
@@ -1851,7 +1856,7 @@ export const LoggingTab = ({
                   )}
                 </AnimatePresence>
 
-                <div className="p-3 bg-slate-900/50 rounded-lg border border-slate-850 text-slate-450 text-xs flex justify-between items-center">
+                <div className="p-3 bg-slate-900/50 rounded-lg border border-slate-800 text-slate-400 text-xs flex justify-between items-center">
                   <span className="leading-snug">💡 Mẹo: Dữ liệu Nhật ký Ca tự động được lưu trữ và tổng hợp thời gian thực vào các bộ chỉ số năng suất KPI Tháng {parseInt(formDate.split("-")[1])}/{formDate.split("-")[0]} trên Dashboard!</span>
                   <button
                     onClick={() => {
@@ -1874,7 +1879,7 @@ export const LoggingTab = ({
                       ]);
                       setFormMessage(`💡 Đã tự cấu hình thử dữ liệu bám sát Tháng ${parseInt(formDate.split("-")[1])}/${formDate.split("-")[0]} vào Form!`);
                     }}
-                    className="text-xs text-rose-450 hover:text-white font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ml-4 border-0 bg-transparent font-sans"
+                    className="text-xs text-rose-400 hover:text-white font-semibold transition flex items-center gap-1 cursor-pointer whitespace-nowrap ml-4 border-0 bg-transparent font-sans"
                   >
                     Xem ví dụ <ArrowRight className="w-3.5 h-3.5" />
                   </button>
