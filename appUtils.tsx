@@ -384,12 +384,31 @@ export function isSameProduct(id1?: string, id2?: string, prodList: any[] = []):
   return Boolean(k1 && k2 && k1 === k2);
 }
 
+// Nhận diện các bản ghi sản phẩm bị lỗi sinh ra từ dòng Nhật ký ca (ID/Mã bắt đầu bằng log-... hoặc restored_log_...)
+export function isCorruptedLogProduct(
+  p?: { id?: string; code?: string; name?: string } | null
+): boolean {
+  if (!p) return true;
+  const id = String(p.id || "").trim();
+  const code = String(p.code || "").trim();
+  const name = String(p.name || "").trim();
+  const logLikePattern = /^(log-|restored_log_|restored-log-)/i;
+  if (logLikePattern.test(id)) return true;
+  if (logLikePattern.test(code)) return true;
+  if (logLikePattern.test(name) && (!code || logLikePattern.test(code) || name === id)) {
+    return true;
+  }
+  return false;
+}
+
 // Khử trùng lặp danh mục sản phẩm hoàn toàn (chỉ giữ 1 bản ghi duy nhất cho mỗi model)
 export function deduplicateProductDefinitions<T extends { id?: string; name?: string; code?: string; group?: string; factor?: number; price?: number; description?: string }>(prods: T[]): T[] {
   if (!prods || prods.length === 0) return [];
+  const validProds = prods.filter((p) => !isCorruptedLogProduct(p));
+  if (validProds.length === 0) return [];
   const groups = new Map<string, T[]>();
 
-  for (const p of prods) {
+  for (const p of validProds) {
     const key = getProductModelCode(p.name || "", p.code || "").toUpperCase() || cleanModelCode(p.code || "").toUpperCase() || (p.id || "");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(p);

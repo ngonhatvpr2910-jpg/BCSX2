@@ -1,5 +1,15 @@
 import { supabase, isSupabaseConfigured } from './supabaseClient';
-import { isValidHourlySlot, deduplicateProductDefinitions, getProductModelCode, cleanModelCode, isSameProduct, canonicalizeHourlyActuals, calculateModelTotalActual, resolveLogEquivalentFactor } from './appUtils';
+import {
+  isValidHourlySlot,
+  deduplicateProductDefinitions,
+  getProductModelCode,
+  cleanModelCode,
+  isSameProduct,
+  isCorruptedLogProduct,
+  canonicalizeHourlyActuals,
+  calculateModelTotalActual,
+  resolveLogEquivalentFactor,
+} from './appUtils';
 import {
   Worker,
   WorkerDivision,
@@ -512,6 +522,24 @@ export async function saveAllAttendanceLogs(logs: AttendanceRecord[]): Promise<v
 // ==========================================
 // 3. DANH MỤC SẢN PHẨM (PRODUCTS)
 // ==========================================
+export async function deleteProductsByIds(ids: string[]): Promise<void> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0) return;
+  const idSet = new Set(uniqueIds);
+  const localList = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, []);
+  setLocal(STORAGE_KEYS.PRODUCTS, localList.filter((p) => !idSet.has(p.id)));
+
+  if (supabase && isSupabaseConfigured) {
+    try {
+      const { error } = await supabase.from('products').delete().in('id', uniqueIds);
+      if (error) console.warn('[storage] Dọn dẹp products lỗi trên Supabase:', error.message || error);
+      broadcastTableUpdate('products');
+    } catch (err: any) {
+      console.warn('[storage] Trạng thái kết nối khi dọn products lỗi:', err?.message || err);
+    }
+  }
+}
+
 export async function getProducts(): Promise<ProductDefinition[]> {
   const defaultProducts = SUNHOUSE_PRODUCTS.map((p) => ({
     ...p,
@@ -541,19 +569,28 @@ export async function getProducts(): Promise<ProductDefinition[]> {
           description: row.description || '',
           price: row.price !== null ? Number(row.price) : undefined,
         }));
+        const corruptedIds = mapped.filter(isCorruptedLogProduct).map((p) => p.id).filter(Boolean);
         const deduped = deduplicateProductDefinitions(mapped);
         setLocal(STORAGE_KEYS.PRODUCTS, deduped);
-        return deduped;
+        if (corruptedIds.length > 0) {
+          void deleteProductsByIds(corruptedIds);
+        }
+        return deduped.length > 0 ? deduped : defaultProducts;
       }
     } catch (err) {
       console.warn('[storage] Không thể tải products từ Supabase, dùng local fallback:', err);
     }
   }
   const fallback = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, defaultProducts);
-  return deduplicateProductDefinitions(fallback);
+  const cleaned = deduplicateProductDefinitions(fallback);
+  if (cleaned.length !== fallback.length) {
+    setLocal(STORAGE_KEYS.PRODUCTS, cleaned);
+  }
+  return cleaned.length > 0 ? cleaned : defaultProducts;
 }
 
 export async function saveProduct(product: ProductDefinition): Promise<void> {
+  if (isCorruptedLogProduct(product)) return;
   const localList = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, []);
   // Tìm xem sản phẩm này đã tồn tại theo ID hoặc theo mã model chưa
   const existing = localList.find((p) => p.id === product.id || isSameProduct(p.id, product.id, localList) || (p.code && cleanModelCode(p.code) === cleanModelCode(product.code)));

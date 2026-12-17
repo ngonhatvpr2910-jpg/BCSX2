@@ -6,7 +6,7 @@ import {
 import {
   INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS, SUNHOUSE_LINES, HISTORICAL_2025, HISTORICAL_2026, CURRENT_STATE_SUMMARY, INITIAL_PRODUCTION_LOGS, WEEKLY_ATTENDANCE, MONTHLY_SCRAP_REPORT, WEEKLY_SCRAP_REPORT, WEEKLY_DCLR_ERROR_RATE, MONTHLY_DCLR_ERROR_RATE, INITIAL_GAS_DAILY_REPORTS, INITIAL_ASSEMBLY_DAILY_REPORTS, INITIAL_WORKERS, INITIAL_ATTENDANCE
 } from './data';
-import { getFridayToThursdayWeeksForMonth, getStandardYearWeeks, getYearWeeks, getWeeksInMonth, getShiftSlots, EXCEL_STANDARD_SLOTS, formatSlotLabel, getProductModelCode, FormModelItem, isValidHourlySlot, isSameProduct, deduplicateFormModelItems, deduplicateProductDefinitions, cleanModelCode, getCanonicalProductKey, getModelSlotActual, calculateModelTotalActual, areSlotsOverlapping, deduplicateAndSortSlots, parseSlotRange, canonicalizeHourlyActuals, resolveLogEquivalentFactor } from './appUtils';
+import { getFridayToThursdayWeeksForMonth, getStandardYearWeeks, getYearWeeks, getWeeksInMonth, getShiftSlots, EXCEL_STANDARD_SLOTS, formatSlotLabel, getProductModelCode, FormModelItem, isValidHourlySlot, isSameProduct, isCorruptedLogProduct, deduplicateFormModelItems, deduplicateProductDefinitions, cleanModelCode, getCanonicalProductKey, getModelSlotActual, calculateModelTotalActual, areSlotsOverlapping, deduplicateAndSortSlots, parseSlotRange, canonicalizeHourlyActuals, resolveLogEquivalentFactor } from './appUtils';
 import * as storage from './storage';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -322,14 +322,19 @@ const [isScrolled, setIsScrolled] = useState(false);
       try {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed.map((p: any) => {
-            const isSHA76656 = String(p.name || "").includes("SHA76656") || String(p.code || "").includes("SHA76656") || p.id === "mln-11";
-            return {
-              ...p,
-              price: (p.price === null || Number.isNaN(Number(p.price))) ? (p.group === "MLN" ? 4500000 : 1800000) : Number(p.price),
-              factor: isSHA76656 ? 2.40 : ((p.factor === null || Number.isNaN(Number(p.factor))) ? 1 : Number(p.factor))
-            };
-          });
+          const normalized = deduplicateProductDefinitions(
+            parsed
+              .filter((p: any) => !isCorruptedLogProduct(p))
+              .map((p: any) => {
+                const isSHA76656 = String(p.name || "").includes("SHA76656") || String(p.code || "").includes("SHA76656") || p.id === "mln-11";
+                return {
+                  ...p,
+                  price: (p.price === null || Number.isNaN(Number(p.price))) ? (p.group === "MLN" ? 4500000 : 1800000) : Number(p.price),
+                  factor: isSHA76656 ? 2.40 : ((p.factor === null || Number.isNaN(Number(p.factor))) ? 1 : Number(p.factor))
+                };
+              })
+          );
+          if (normalized.length > 0) return normalized;
         }
       } catch (e) {
         // ignore
@@ -653,8 +658,10 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     setProducts((prev) => {
-      let changed = false;
-      const updated = prev.map((p) => {
+      const corruptedIds = prev.filter((p) => isCorruptedLogProduct(p)).map((p) => p.id).filter(Boolean);
+      let changed = corruptedIds.length > 0;
+      const validOnly = prev.filter((p) => !isCorruptedLogProduct(p));
+      const updated = validOnly.map((p) => {
         const isSHA76656 = String(p.name || "").includes("SHA76656") || String(p.code || "").includes("SHA76656") || p.id === "mln-11";
         if (isSHA76656 && p.factor !== 2.40) {
           changed = true;
@@ -662,9 +669,18 @@ const [isScrolled, setIsScrolled] = useState(false);
         }
         return p;
       });
+      const deduped = deduplicateProductDefinitions<ProductDefinition>(updated);
+      if (deduped.length !== prev.length) changed = true;
+      if (corruptedIds.length > 0) {
+        void storage.deleteProductsByIds(corruptedIds);
+      }
       if (changed) {
-        storage.saveAllProducts(updated);
-        return updated;
+        const nextList: ProductDefinition[] = deduped.length > 0 ? deduped : SUNHOUSE_PRODUCTS.map((p) => ({
+          ...p,
+          price: (p.price === null || Number.isNaN(Number(p.price))) ? (p.group === "MLN" ? 4500000 : 1800000) : Number(p.price),
+        }));
+        storage.saveAllProducts(nextList);
+        return nextList;
       }
       return prev;
     });
@@ -2329,23 +2345,23 @@ const [isScrolled, setIsScrolled] = useState(false);
 
         if (payload.eventType === 'INSERT' && payload.new) {
           const newProd = mapPayloadToProduct(payload.new);
-          if (newProd.id) {
+          if (newProd.id && !isCorruptedLogProduct(newProd)) {
             setProducts((prev) => {
               if (prev.some((p) => p.id === newProd.id)) {
                 return prev.map((p) => (p.id === newProd.id ? { ...p, ...newProd } : p));
               }
-              return [...prev, newProd];
+              return deduplicateProductDefinitions([...prev, newProd]);
             });
           }
         } else if (payload.eventType === 'UPDATE' && payload.new) {
           const updatedProd = mapPayloadToProduct(payload.new);
-          if (updatedProd.id) {
+          if (updatedProd.id && !isCorruptedLogProduct(updatedProd)) {
             setProducts((prev) => {
               const exists = prev.some((p) => p.id === updatedProd.id);
               if (exists) {
                 return prev.map((p) => (p.id === updatedProd.id ? { ...p, ...updatedProd } : p));
               }
-              return [...prev, updatedProd];
+              return deduplicateProductDefinitions([...prev, updatedProd]);
             });
           }
         } else if (payload.eventType === 'DELETE') {
@@ -6692,7 +6708,9 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           let group: ProductGroup = "MLN";
           const groupNormalized = rawGroup.toLowerCase();
-          if (groupNormalized.includes("bếp") || groupNormalized.includes("gas") || groupNormalized.includes("bg")) {
+          if (groupNormalized.includes("rma") || groupNormalized.includes("tái chế")) {
+            group = "RMA";
+          } else if (groupNormalized.includes("bếp") || groupNormalized.includes("gas") || groupNormalized.includes("bg")) {
             group = "BG";
           }
 
@@ -7226,13 +7244,24 @@ const [isScrolled, setIsScrolled] = useState(false);
           const normalizeSheetName = (s: string) => 
             (s ? String(s) : "").toLowerCase().replace(/[\s\-_]+/g, '').normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
-          const findSheet = (keywords: string[]) => {
+          const findSheet = (keywords: string[], excludeKeywords: string[] = []) => {
             const sheetNames = wb.SheetNames;
+            // 1. Ưu tiên khớp chính xác tên sheet trước để tránh nhầm lẫn (ví dụ "Production_Logs" chứa chữ "product")
             for (const name of sheetNames) {
               const norm = normalizeSheetName(name);
+              if (keywords.some((kw) => norm === normalizeSheetName(kw))) {
+                return wb.Sheets[name];
+              }
+            }
+            // 2. Fallback khớp theo chuỗi con nhưng loại trừ các từ khóa xung đột
+            for (const name of sheetNames) {
+              const norm = normalizeSheetName(name);
+              if (excludeKeywords.some((ex) => norm.includes(normalizeSheetName(ex)))) {
+                continue;
+              }
               if (keywords.some(kw => {
                 const normKw = normalizeSheetName(kw);
-                return norm === normKw || norm.includes(normKw) || normKw.includes(norm);
+                return norm.includes(normKw) || normKw.includes(norm);
               })) {
                 return wb.Sheets[name];
               }
@@ -7240,8 +7269,8 @@ const [isScrolled, setIsScrolled] = useState(false);
             return null;
           };
 
-          const getSheetData = (keywords: string[]) => {
-            const ws = findSheet(keywords);
+          const getSheetData = (keywords: string[], excludeKeywords: string[] = []) => {
+            const ws = findSheet(keywords, excludeKeywords);
             if (!ws) return null;
             return XLSX.utils.sheet_to_json(ws);
           };
@@ -7255,10 +7284,10 @@ const [isScrolled, setIsScrolled] = useState(false);
           ]);
 
           rawBackupData.products = getSheetData([
-            "products", "product", "san_pham", "sanpham", "danh_muc_san_pham", 
+            "products", "san_pham", "sanpham", "danh_muc_san_pham", 
             "danhmucsanpham", "danhmuc_sanpham", "danh_sach_san_pham", "danhsachsanpham", 
-            "danhmuc", "danh_muc", "dm_sanpham", "dmsanpham", "hang_hoa", "hanghoa", "model"
-          ]);
+            "danhmuc", "danh_muc", "dm_sanpham", "dmsanpham", "hang_hoa", "hanghoa"
+          ], ["production", "nhatky", "logs", "plan", "kehoach", "attendance", "diemdanh", "worker", "nhansu", "imei"]);
 
           rawBackupData.workers = getSheetData([
             "workers", "worker", "nhan_su", "nhansu", "danh_sach_nhan_su", 
@@ -7432,37 +7461,54 @@ const [isScrolled, setIsScrolled] = useState(false);
           stats.logs = finalLogs.length;
         }
 
-        // 2. Khôi phục Danh mục sản phẩm (Products)
+        // 2. Khôi phục Danh mục sản phẩm (Products) - Lọc chặt chẽ chống lẫn dòng Nhật ký ca
         let finalProducts = products;
         if (rawBackupData.products && Array.isArray(rawBackupData.products)) {
-          const parsedProducts: ProductDefinition[] = rawBackupData.products.map((p: any, idx: number) => {
-            const rawCode = String(p.code || p.id || p['Mã SP'] || p['Mã sản phẩm'] || p['Mã Model'] || p['Code'] || '').trim();
-            const rawName = String(p.name || p['Tên SP'] || p['Tên sản phẩm'] || p['Tên Model'] || p['Name'] || rawCode).trim();
-            const rawGroup = String(p.group || p['Phân nhóm'] || p['Ngành hàng'] || p['Nhóm'] || 'MLN').trim().toUpperCase();
-            let group: ProductGroup = 'MLN';
-            if (rawGroup.includes('BG') || rawGroup.includes('BẾP') || rawGroup.includes('GAS')) group = 'BG';
-            else if (rawGroup.includes('RMA')) group = 'RMA';
+          const parsedProducts: ProductDefinition[] = rawBackupData.products
+            .filter((p: any) => {
+              if (!p || typeof p !== 'object') return false;
+              const hasLogFields =
+                p.actualUnits !== undefined ||
+                p.actual_units !== undefined ||
+                p.lineId !== undefined ||
+                p.line_id !== undefined ||
+                p.hourlyActuals !== undefined ||
+                p.hourly_actuals !== undefined ||
+                p.shift !== undefined;
+              if (hasLogFields) return false;
+              return !isCorruptedLogProduct({ id: p.id, code: p.code || p['Mã SP'], name: p.name || p['Tên SP'] });
+            })
+            .map((p: any, idx: number) => {
+              const rawCode = String(p.code || p.id || p['Mã SP'] || p['Mã sản phẩm'] || p['Mã Model'] || p['Code'] || '').trim();
+              const rawName = String(p.name || p['Tên SP'] || p['Tên sản phẩm'] || p['Tên Model'] || p['Name'] || rawCode).trim();
+              const rawGroup = String(p.group || p['Phân nhóm'] || p['Ngành hàng'] || p['Nhóm'] || 'MLN').trim().toUpperCase();
+              let group: ProductGroup = 'MLN';
+              if (rawGroup.includes('BG') || rawGroup.includes('BẾP') || rawGroup.includes('GAS')) group = 'BG';
+              else if (rawGroup.includes('RMA')) group = 'RMA';
 
-            return {
-              id: rawCode || `prod_restored_${Date.now()}_${idx}`,
-              name: rawName,
-              group,
-              code: rawCode || getProductModelCode(rawName),
-              factor: Number(p.factor ?? p['Hệ số quy đổi'] ?? p['Hệ số'] ?? 1) || 1.0,
-              description: String(p.description || p['Mô tả'] || p['Ghi chú'] || ''),
-              price: p.price !== undefined && p.price !== null ? Number(p.price) : undefined
-            };
-          }).filter((p: ProductDefinition) => p.code || p.name);
+              return {
+                id: String(p.id || rawCode || `prod_restored_${Date.now()}_${idx}`),
+                name: rawName,
+                group,
+                code: rawCode || getProductModelCode(rawName),
+                factor: Number(p.factor ?? p['Hệ số quy đổi'] ?? p['Hệ số'] ?? 1) || 1.0,
+                description: String(p.description || p['Mô tả'] || p['Ghi chú'] || ''),
+                price: p.price !== undefined && p.price !== null && p.price !== '' ? Number(p.price) : undefined
+              };
+            })
+            .filter((p: ProductDefinition) => (p.code || p.name) && !isCorruptedLogProduct(p));
 
-          if (restoreMode === 'overwrite') {
-            finalProducts = parsedProducts;
-          } else {
-            const prodMap = new Map(products.map(p => [p.id, p]));
-            parsedProducts.forEach(p => prodMap.set(p.id, p));
-            finalProducts = Array.from(prodMap.values());
+          if (parsedProducts.length > 0) {
+            if (restoreMode === 'overwrite') {
+              finalProducts = deduplicateProductDefinitions(parsedProducts);
+            } else {
+              const prodMap = new Map(products.filter(p => !isCorruptedLogProduct(p)).map(p => [p.id, p]));
+              parsedProducts.forEach(p => prodMap.set(p.id, p));
+              finalProducts = deduplicateProductDefinitions(Array.from(prodMap.values()));
+            }
+            setProducts(finalProducts);
+            stats.products = finalProducts.length;
           }
-          setProducts(finalProducts);
-          stats.products = finalProducts.length;
         }
 
         // 3. Khôi phục Nhân sự (Workers)
