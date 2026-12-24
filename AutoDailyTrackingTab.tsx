@@ -29,8 +29,8 @@ import {
 } from './types';
 import {
   FormModelItem,
+  getCanonicalProductKey,
   getStandardYearWeeks,
-  isSameProduct,
   resolveLogEquivalentFactor,
 } from './appUtils';
 
@@ -487,6 +487,26 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
   }, [attendanceLogs, yearMonthKey]);
 
   // Pre-compute daily KHSX (equivalent units) split by RO / BG / RMA
+  const productLookup = useMemo(() => {
+    const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
+    const byId = new Map<string, ProductDefinition>();
+    const byKey = new Map<string, ProductDefinition>();
+    const resolved = new Map<string, ProductDefinition | undefined>();
+    for (const p of trackingPool) {
+      if (!p) continue;
+      if (p.id && !byId.has(p.id)) byId.set(p.id, p);
+      const k = getCanonicalProductKey(p, trackingPool);
+      if (k && !byKey.has(k)) byKey.set(k, p);
+    }
+    return (prodId?: string): ProductDefinition | undefined => {
+      if (!prodId) return undefined;
+      if (resolved.has(prodId)) return resolved.get(prodId);
+      const found = byId.get(prodId) || byKey.get(getCanonicalProductKey(prodId, trackingPool));
+      resolved.set(prodId, found);
+      return found;
+    };
+  }, [products]);
+
   const dailyKhsxMap = useMemo(() => {
     const total: Record<number, number> = {};
     const ro: Record<number, number> = {};
@@ -495,13 +515,9 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
     const monthPlanObj = monthlyPlan[yearMonthKey];
     if (!monthPlanObj) return { total, ro, bg, rma };
 
-    const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
     Object.entries(monthPlanObj).forEach(([planProdId, dayRecord]) => {
       if (!dayRecord || typeof dayRecord !== 'object') return;
-      const prodDef =
-        products.find((p) => p.id === planProdId) ||
-        products.find((p) => isSameProduct(p.id, planProdId, trackingPool)) ||
-        SUNHOUSE_PRODUCTS.find((p) => p.id === planProdId || isSameProduct(p.id, planProdId, trackingPool));
+      const prodDef = productLookup(planProdId);
       const group = getGroupForProductDef(prodDef || { id: planProdId, code: planProdId });
 
       const factor = resolveLogEquivalentFactor(
@@ -533,17 +549,13 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
       });
     });
     return { total, ro, bg, rma };
-  }, [monthlyPlan, yearMonthKey, products, selectedGroup]);
+  }, [monthlyPlan, yearMonthKey, products, productLookup, selectedGroup]);
 
   // Check if live Shift Logging form currently has unsaved data for a specific group
   const formLiveHasData = useMemo(() => {
     const hasModelOutput = (grp: 'RO' | 'BG' | 'RMA') => {
-      const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
       return formModelItems.some((item) => {
-        const p =
-          products.find((x) => x.id === item.productId) ||
-          products.find((x) => isSameProduct(x.id, item.productId, trackingPool)) ||
-          SUNHOUSE_PRODUCTS.find((x) => isSameProduct(x.id, item.productId, trackingPool));
+        const p = productLookup(item.productId);
         if (getGroupForProductDef(p) !== grp) return false;
         return Object.values(item.hourlyActuals || {}).some((v) => (Number(v) || 0) > 0);
       });

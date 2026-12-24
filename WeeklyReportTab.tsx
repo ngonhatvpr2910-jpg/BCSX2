@@ -363,8 +363,8 @@ export const WeeklyReportTab = ({
                     </div>
                   </h3>
                   
-                  <div className="h-[250px] w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="h-[250px] w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <ComposedChart data={weeklyReportData.dayTotals.map((d, i) => ({
                         name: weeklyReportData.weekObj?.days[i].dayNum + "/" + weeklyReportData.weekObj?.days[i].monthNum,
                         kh: Math.round(d.planEq),

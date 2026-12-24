@@ -83,26 +83,72 @@ function setLocal<T>(key: string, data: T): void {
   }
 }
 
-// Helper timeout chống treo/đợi chờ quá lâu khi mạng chập chờn
-function withTimeout<T>(promiseOrBuilder: any, ms = 2500): Promise<T> {
-  const promise: Promise<T> = Promise.resolve(promiseOrBuilder);
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error('Supabase timeout')), ms))
-  ]);
+// Helper timeout an toàn: luôn clearTimeout và hỗ trợ AbortController để hủy hẳn request treo/zombie
+async function withTimeout<T>(
+  promiseOrFactory: ((signal: AbortSignal) => any) | any,
+  ms = 10000
+): Promise<T> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  try {
+    const raw =
+      typeof promiseOrFactory === 'function' && controller
+        ? promiseOrFactory(controller.signal)
+        : promiseOrFactory;
+    const promise: Promise<T> = Promise.resolve(raw);
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => {
+          try {
+            controller?.abort();
+          } catch {}
+          reject(new Error(`Supabase timeout (${ms}ms)`));
+        }, ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+  }
 }
+
+// Danh sách cột tối thiểu cần thiết cho giao diện (tuyệt đối KHÔNG dùng select('*') để tiết kiệm Egress)
+const DB_SELECT_COLUMNS = {
+  WORKERS: 'id, name, division, type, qr_code, image_url',
+  WORKERS_ALT: 'id, worker_code, full_name, department, status',
+  ATTENDANCE: 'id, worker_id, date, slot, check_in_time, check_out_time, scanned_division',
+  PRODUCTS: 'id, name, group, code, factor, description, price',
+  PRODUCTION_LOGS:
+    'id, date, line_id, line_name, product_id, product_name, product_group, ' +
+    'actual_units, workers_count, official_workers, seasonal_workers, equivalent_factor, ' +
+    'equivalent_products, labor_productivity_percent, shift, technician_name, ' +
+    'hourly_actuals, hourly_workers, hourly_official_workers, hourly_seasonal_workers',
+  PRODUCTION_LOGS_GRANULAR:
+    'id, work_date, department, product_code, shift, quantity, status, ' +
+    'product_id, product_group, actual_units, hourly_actuals',
+  MONTHLY_PLAN: 'id, plan_data',
+  MONTHLY_TARGETS: 'id, targets_data',
+  MONTHLY_METRICS: 'id, year, metrics_data',
+  DAILY_REPORTS_BUNDLE: 'id, report_type, report_data, updated_at',
+  TRANSACTIONS: 'id, type, amount, status, reference_id, created_at, metadata',
+  LABELS: 'id, imei, product_id, status, print_date, batch_number',
+  INVENTORY: 'id, product_id, quantity, warehouse, updated_at',
+  PRODUCTION_ORDERS: 'id, order_code, product_id, target_quantity, status, start_date, end_date',
+} as const;
 
 // Định danh duy nhất cho phiên trình duyệt/tab hiện tại để lọc bỏ phản hồi ngược (self-echo)
 export const CLIENT_SESSION_ID = typeof window !== 'undefined'
   ? ((window as any).__SUNHOUSE_CLIENT_ID ||= 'cli_' + Math.random().toString(36).slice(2, 9) + '_' + Date.now())
   : 'cli_srv';
 
-// Live broadcast channel dùng chung toàn ứng dụng (Đồng bộ đa thiết bị tức thì)
+// Live broadcast channel dùng chung toàn ứng dụng (Đồng bộ đa thiết bị tức thì, Egress cực thấp)
 let sharedBroadcastChannel: any = null;
+let sharedBroadcastReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let sharedBroadcastDisposed = false;
 type BroadcastListener = (payload: any) => void;
 const broadcastListenersMap = new Map<string, Set<BroadcastListener>>();
 
-// Kênh BroadcastChannel cục bộ đồng bộ đa tab/cửa sổ trên cùng máy tính với độ trễ 0ms
+// Kênh BroadcastChannel cục bộ đồng bộ đa tab/cửa sổ trên cùng máy tính với độ trễ 0ms (0 Egress)
 let localTabChannel: any = null;
 if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
   try {
@@ -136,9 +182,34 @@ export function registerBroadcastListener(event: string, callback: BroadcastList
   };
 }
 
+function cleanupSharedBroadcastIfIdle(): void {
+  let hasActiveListener = false;
+  broadcastListenersMap.forEach((set) => {
+    if (set.size > 0) hasActiveListener = true;
+  });
+  if (hasActiveListener) return;
+
+  if (sharedBroadcastReconnectTimer) {
+    clearTimeout(sharedBroadcastReconnectTimer);
+    sharedBroadcastReconnectTimer = null;
+  }
+  if (sharedBroadcastChannel && supabase) {
+    const ch = sharedBroadcastChannel;
+    sharedBroadcastChannel = null;
+    sharedBroadcastDisposed = true;
+    try {
+      ch.unsubscribe?.();
+      supabase.removeChannel(ch);
+    } catch (e) {
+      console.warn('[Realtime] Lỗi đóng kênh Broadcast:', e);
+    }
+  }
+}
+
 export function getSharedBroadcastChannel(): any {
   if (!supabase || !isSupabaseConfigured) return null;
   if (!sharedBroadcastChannel) {
+    sharedBroadcastDisposed = false;
     sharedBroadcastChannel = supabase.channel('sunhouse_live_form_room', {
       config: { broadcast: { self: false } },
     });
@@ -158,23 +229,26 @@ export function getSharedBroadcastChannel(): any {
     });
 
     let reconnectAttempts = 0;
-    sharedBroadcastChannel.subscribe((status: string) => {
+    const channelRef = sharedBroadcastChannel;
+    channelRef.subscribe((status: string) => {
+      if (sharedBroadcastDisposed || sharedBroadcastChannel !== channelRef) return;
       if (status === 'SUBSCRIBED') {
         reconnectAttempts = 0;
         console.log('[Realtime] Kênh Broadcast đa máy tính sunhouse_live_form_room đã kết nối thành công');
       } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-        if (reconnectAttempts < 5) {
+        if (reconnectAttempts < 5 && !sharedBroadcastReconnectTimer) {
           reconnectAttempts++;
           const delay = Math.min(30000, 2000 * Math.pow(1.5, reconnectAttempts));
           console.warn(`[Realtime] Kênh Broadcast ở trạng thái ${status}, thử lại lần ${reconnectAttempts} sau ${Math.round(delay / 1000)}s...`);
-          setTimeout(() => {
+          sharedBroadcastReconnectTimer = setTimeout(() => {
+            sharedBroadcastReconnectTimer = null;
             try {
-              if (supabase && sharedBroadcastChannel) {
-                sharedBroadcastChannel.subscribe();
+              if (!sharedBroadcastDisposed && supabase && sharedBroadcastChannel === channelRef) {
+                channelRef.subscribe();
               }
             } catch (e) {}
           }, delay);
-        } else {
+        } else if (reconnectAttempts >= 5) {
           console.info('[Realtime] Đã dừng thử kết nối lại Broadcast sau 5 lần không thành công.');
         }
       }
@@ -263,23 +337,27 @@ export async function getWorkers(): Promise<Worker[]> {
     try {
       // Tối ưu Egress: Chỉ select đúng các cột cần hiển thị trên bảng, tuyệt đối KHÔNG dùng '*'
       let res: any = await withTimeout(
-        supabase
-          .from('workers')
-          .select('id, name, division, type, qr_code, image_url')
-          .order('id', { ascending: true })
-          .limit(5000),
-        4000
+        (signal) =>
+          supabase!
+            .from('workers')
+            .select(DB_SELECT_COLUMNS.WORKERS)
+            .order('id', { ascending: true })
+            .limit(5000)
+            .abortSignal(signal),
+        12000
       );
 
       // Hỗ trợ trường hợp bảng dùng tên cột biến thể (worker_code, full_name, department, status)
       if (res.error && res.error.message?.includes('does not exist')) {
         res = await withTimeout(
-          supabase
-            .from('workers')
-            .select('id, worker_code, full_name, department, status')
-            .order('id', { ascending: true })
-            .limit(5000),
-          4000
+          (signal) =>
+            supabase!
+              .from('workers')
+              .select(DB_SELECT_COLUMNS.WORKERS_ALT)
+              .order('id', { ascending: true })
+              .limit(5000)
+              .abortSignal(signal),
+          12000
         );
       }
 
@@ -331,6 +409,7 @@ export async function insertWorker(worker: Worker): Promise<void> {
   const localList = getLocal<Worker[]>(STORAGE_KEYS.WORKERS, INITIAL_WORKERS);
   const updated = [worker, ...localList.filter((w) => w.id !== worker.id)];
   setLocal(STORAGE_KEYS.WORKERS, updated);
+  broadcastTableUpdate('workers', { action: 'insert', id: worker.id });
 }
 
 export async function updateWorker(id: string, updatedData: Partial<Worker>): Promise<void> {
@@ -357,6 +436,7 @@ export async function updateWorker(id: string, updatedData: Partial<Worker>): Pr
   const localList = getLocal<Worker[]>(STORAGE_KEYS.WORKERS, INITIAL_WORKERS);
   const updated = localList.map((w) => (w.id === id ? { ...w, ...updatedData } : w));
   setLocal(STORAGE_KEYS.WORKERS, updated);
+  broadcastTableUpdate('workers', { action: 'update', id });
 }
 
 export async function deleteWorker(id: string): Promise<void> {
@@ -372,6 +452,7 @@ export async function deleteWorker(id: string): Promise<void> {
   // Chỉ cập nhật Local Storage sau khi Supabase trả về kết quả thành công
   const localList = getLocal<Worker[]>(STORAGE_KEYS.WORKERS, INITIAL_WORKERS);
   setLocal(STORAGE_KEYS.WORKERS, localList.filter((w) => w.id !== id));
+  broadcastTableUpdate('workers', { action: 'delete', id });
 }
 
 export async function saveWorker(worker: Worker): Promise<void> {
@@ -389,7 +470,6 @@ export async function saveWorker(worker: Worker): Promise<void> {
       } else {
         await insertWorker(worker);
       }
-      broadcastTableUpdate('workers');
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu worker:', err?.message || err);
     }
@@ -425,12 +505,14 @@ export async function getAttendanceLogs(limitCount: number = 1000): Promise<Atte
   if (supabase && isSupabaseConfigured) {
     try {
       const { data, error } = await withTimeout<any>(
-        supabase
-          .from('attendance_records')
-          .select('id, worker_id, date, slot, check_in_time, check_out_time, scanned_division')
-          .order('date', { ascending: false })
-          .limit(limitCount),
-        2500
+        (signal) =>
+          supabase!
+            .from('attendance_records')
+            .select(DB_SELECT_COLUMNS.ATTENDANCE)
+            .order('date', { ascending: false })
+            .limit(limitCount)
+            .abortSignal(signal),
+        12000
       );
 
       if (error) throw error;
@@ -522,6 +604,29 @@ export async function saveAllAttendanceLogs(logs: AttendanceRecord[]): Promise<v
 // ==========================================
 // 3. DANH MỤC SẢN PHẨM (PRODUCTS)
 // ==========================================
+const inFlightProductDeleteIds = new Set<string>();
+const failedProductDeleteCooldown = new Map<string, number>();
+const PRODUCT_DELETE_COOLDOWN_MS = 5 * 60 * 1000;
+
+function chunkIdsForUrl(ids: string[], maxCount = 20, maxEncodedLength = 1200): string[][] {
+  const chunks: string[][] = [];
+  let current: string[] = [];
+  let currentLen = 0;
+
+  for (const id of ids) {
+    const encodedLen = encodeURIComponent(id).length + 3; // tính cả dấu phẩy/ngoặc kép
+    if (current.length > 0 && (current.length >= maxCount || currentLen + encodedLen > maxEncodedLength)) {
+      chunks.push(current);
+      current = [];
+      currentLen = 0;
+    }
+    current.push(id);
+    currentLen += encodedLen;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
 export async function deleteProductsByIds(ids: string[]): Promise<void> {
   const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
   if (uniqueIds.length === 0) return;
@@ -529,14 +634,51 @@ export async function deleteProductsByIds(ids: string[]): Promise<void> {
   const localList = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, []);
   setLocal(STORAGE_KEYS.PRODUCTS, localList.filter((p) => !idSet.has(p.id)));
 
-  if (supabase && isSupabaseConfigured) {
-    try {
-      const { error } = await supabase.from('products').delete().in('id', uniqueIds);
-      if (error) console.warn('[storage] Dọn dẹp products lỗi trên Supabase:', error.message || error);
-      broadcastTableUpdate('products');
-    } catch (err: any) {
-      console.warn('[storage] Trạng thái kết nối khi dọn products lỗi:', err?.message || err);
+  if (!supabase || !isSupabaseConfigured) return;
+
+  const now = Date.now();
+  const pendingIds = uniqueIds.filter((id) => {
+    if (inFlightProductDeleteIds.has(id)) return false;
+    const lastFailedAt = failedProductDeleteCooldown.get(id);
+    if (lastFailedAt && now - lastFailedAt < PRODUCT_DELETE_COOLDOWN_MS) return false;
+    return true;
+  });
+
+  if (pendingIds.length === 0) return;
+  pendingIds.forEach((id) => inFlightProductDeleteIds.add(id));
+
+  let deletedAny = false;
+  try {
+    const chunks = chunkIdsForUrl(pendingIds, 20, 1200);
+    for (const batch of chunks) {
+      try {
+        const { error } = await withTimeout<any>(
+          (signal) => supabase!.from('products').delete().in('id', batch).abortSignal(signal),
+          10000
+        );
+        if (error) {
+          const msg = String(error.message || error);
+          console.warn(`[storage] Dọn dẹp lô ${batch.length} products lỗi trên Supabase:`, msg);
+          batch.forEach((id) => failedProductDeleteCooldown.set(id, Date.now()));
+          if (msg.toLowerCase().includes('header') || msg.toLowerCase().includes('uri') || msg.includes('431') || msg.includes('414')) {
+            // Nếu máy chủ vẫn từ chối vì header/URL quá dài, dừng vòng lặp tránh spam lỗi
+            break;
+          }
+        } else {
+          deletedAny = true;
+          batch.forEach((id) => failedProductDeleteCooldown.delete(id));
+        }
+      } catch (err: any) {
+        console.warn('[storage] Lỗi kết nối khi dọn lô products lỗi:', err?.message || err);
+        batch.forEach((id) => failedProductDeleteCooldown.set(id, Date.now()));
+      }
     }
+
+    if (deletedAny) {
+      broadcastTableUpdate('products');
+    }
+  } finally {
+    pendingIds.forEach((id) => inFlightProductDeleteIds.delete(id));
   }
 }
 
@@ -550,11 +692,13 @@ export async function getProducts(): Promise<ProductDefinition[]> {
   if (supabase && isSupabaseConfigured) {
     try {
       const { data, error } = await withTimeout<any>(
-        supabase
-          .from('products')
-          .select('id, name, group, code, factor, description, price')
-          .order('id', { ascending: true }),
-        4000
+        (signal) =>
+          supabase!
+            .from('products')
+            .select(DB_SELECT_COLUMNS.PRODUCTS)
+            .order('id', { ascending: true })
+            .abortSignal(signal),
+        10000
       );
 
       if (error) throw error;
@@ -703,58 +847,132 @@ export async function saveAllProducts(products: ProductDefinition[]): Promise<vo
 // ==========================================
 // 4. NHẬT KÝ SẢN XUẤT (PRODUCTION LOGS)
 // ==========================================
-export async function getProductionLogs(limitCount: number = 1000): Promise<ProductionLog[]> {
+function mapRowToProductionLog(row: any): ProductionLog {
+  const hw = row.hourly_workers || row.hourlyWorkers || {};
+  const official = row.hourly_official_workers || row.hourlyOfficialWorkers || hw["__official"];
+  const seasonal = row.hourly_seasonal_workers || row.hourlySeasonalWorkers || hw["__seasonal"];
+
+  const cleanedHw = { ...hw };
+  delete cleanedHw["__official"];
+  delete cleanedHw["__seasonal"];
+
+  return {
+    id: row.id,
+    date: row.date,
+    lineId: row.line_id || row.lineId,
+    lineName: row.line_name || row.lineName,
+    productId: row.product_id || row.productId,
+    productName: row.product_name || row.productName,
+    productGroup: row.product_group || row.productGroup,
+    actualUnits: Number(row.actual_units ?? row.actualUnits ?? 0),
+    workersCount: Number(row.workers_count ?? row.workersCount ?? 0),
+    officialWorkers: row.official_workers !== null && row.official_workers !== undefined ? Number(row.official_workers) : undefined,
+    seasonalWorkers: row.seasonal_workers !== null && row.seasonal_workers !== undefined ? Number(row.seasonal_workers) : undefined,
+    equivalentFactor: Number(row.equivalent_factor ?? row.equivalentFactor ?? 1),
+    equivalentProducts: Number(row.equivalent_products ?? row.equivalentProducts ?? 0),
+    laborProductivityPercent: Number(row.labor_productivity_percent ?? row.laborProductivityPercent ?? 0),
+    shift: row.shift,
+    technicianName: row.technician_name || row.technicianName || '',
+    hourlyActuals: row.hourly_actuals || row.hourlyActuals || {},
+    hourlyWorkers: cleanedHw,
+    hourlyOfficialWorkers: official || {},
+    hourlySeasonalWorkers: seasonal || {},
+  };
+}
+
+// Helper làm sạch hourly_workers trước khi ghi (không nhân bản __official/__seasonal vào JSONB để giảm DB Size & Egress)
+function sanitizeHourlyWorkersForWrite(hourlyWorkers?: Record<string, number>): Record<string, number> {
+  if (!hourlyWorkers || typeof hourlyWorkers !== 'object') return {};
+  const cleaned: Record<string, any> = { ...hourlyWorkers };
+  delete cleaned["__official"];
+  delete cleaned["__seasonal"];
+  return cleaned;
+}
+
+export async function getProductionLogById(id: string): Promise<ProductionLog | null> {
+  if (!id || !supabase || !isSupabaseConfigured) return null;
+  try {
+    const { data, error } = await withTimeout<any>(
+      (signal) =>
+        supabase!
+          .from('production_logs')
+          .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+          .eq('id', id)
+          .abortSignal(signal)
+          .maybeSingle(),
+      8000
+    );
+    if (!error && data) {
+      return mapRowToProductionLog(data);
+    }
+  } catch (err) {
+    console.warn('[storage] Lỗi tải đơn bản ghi production_log:', id, err);
+  }
+  return null;
+}
+
+export async function getProductionLogsByIds(ids: string[]): Promise<ProductionLog[]> {
+  const uniqueIds = Array.from(new Set(ids.filter(Boolean)));
+  if (uniqueIds.length === 0 || !supabase || !isSupabaseConfigured) return [];
+  try {
+    const chunks = chunkIdsForUrl(uniqueIds, 40, 1500);
+    const results: ProductionLog[] = [];
+    for (const batch of chunks) {
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('production_logs')
+            .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+            .in('id', batch)
+            .abortSignal(signal),
+        10000
+      );
+      if (!error && Array.isArray(data)) {
+        results.push(...data.map(mapRowToProductionLog));
+      }
+    }
+    return results;
+  } catch (err) {
+    console.warn('[storage] Lỗi tải nhóm bản ghi production_logs:', err);
+  }
+  return [];
+}
+
+export async function getProductionLogs(limitCount?: number): Promise<ProductionLog[]> {
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await withTimeout<any>(
-        supabase
-          .from('production_logs')
-          .select(
-            'id, date, line_id, line_name, product_id, product_name, product_group, ' +
-            'actual_units, workers_count, official_workers, seasonal_workers, equivalent_factor, ' +
-            'equivalent_products, labor_productivity_percent, shift, technician_name, ' +
-            'hourly_actuals, hourly_workers, hourly_official_workers, hourly_seasonal_workers'
-          )
-          .order('date', { ascending: false })
-          .limit(limitCount),
-        2500
-      );
+      const PAGE_SIZE = 1000;
+      const hasLimit = typeof limitCount === 'number' && Number.isFinite(limitCount) && limitCount > 0;
+      const allRows: any[] = [];
+      let offset = 0;
 
-      if (error) throw error;
+      while (true) {
+        const remaining = hasLimit ? limitCount - allRows.length : PAGE_SIZE;
+        if (hasLimit && remaining <= 0) break;
+        const batchSize = hasLimit ? Math.min(PAGE_SIZE, remaining) : PAGE_SIZE;
 
-      if (data && data.length > 0) {
-        const mapped: ProductionLog[] = data.map((row: any) => {
-          const hw = row.hourly_workers || row.hourlyWorkers || {};
-          let official = row.hourly_official_workers || row.hourlyOfficialWorkers || hw["__official"];
-          let seasonal = row.hourly_seasonal_workers || row.hourlySeasonalWorkers || hw["__seasonal"];
-          
-          const cleanedHw = { ...hw };
-          delete cleanedHw["__official"];
-          delete cleanedHw["__seasonal"];
+        const { data, error } = await withTimeout<any>(
+          (signal) =>
+            supabase!
+              .from('production_logs')
+              .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+              .order('date', { ascending: false })
+              .order('id', { ascending: true })
+              .range(offset, offset + batchSize - 1)
+              .abortSignal(signal),
+          15000
+        );
 
-          return {
-            id: row.id,
-            date: row.date,
-            lineId: row.line_id || row.lineId,
-            lineName: row.line_name || row.lineName,
-            productId: row.product_id || row.productId,
-            productName: row.product_name || row.productName,
-            productGroup: row.product_group || row.productGroup,
-            actualUnits: Number(row.actual_units ?? row.actualUnits ?? 0),
-            workersCount: Number(row.workers_count ?? row.workersCount ?? 0),
-            officialWorkers: row.official_workers !== null ? Number(row.official_workers) : undefined,
-            seasonalWorkers: row.seasonal_workers !== null ? Number(row.seasonal_workers) : undefined,
-            equivalentFactor: Number(row.equivalent_factor ?? row.equivalentFactor ?? 1),
-            equivalentProducts: Number(row.equivalent_products ?? row.equivalentProducts ?? 0),
-            laborProductivityPercent: Number(row.labor_productivity_percent ?? row.laborProductivityPercent ?? 0),
-            shift: row.shift,
-            technicianName: row.technician_name || row.technicianName || '',
-            hourlyActuals: row.hourly_actuals || row.hourlyActuals || {},
-            hourlyWorkers: cleanedHw,
-            hourlyOfficialWorkers: official || {},
-            hourlySeasonalWorkers: seasonal || {},
-          };
-        });
+        if (error) throw error;
+        if (!Array.isArray(data) || data.length === 0) break;
+
+        allRows.push(...data);
+        if (data.length < batchSize) break;
+        offset += data.length;
+      }
+
+      if (allRows.length > 0) {
+        const mapped: ProductionLog[] = allRows.map(mapRowToProductionLog);
         // Tự động dọn dẹp các bản ghi trùng lặp (nếu có từ trước)
         const { deduplicated } = deduplicateProductionLogs(mapped);
         setLocal(STORAGE_KEYS.PRODUCTION_LOGS, deduplicated);
@@ -810,12 +1028,12 @@ export async function saveProductionLog(log: ProductionLog): Promise<void> {
         shift: finalLog.shift,
         technician_name: finalLog.technicianName,
         hourly_actuals: finalLog.hourlyActuals || {},
-        hourly_workers: { ...(finalLog.hourlyWorkers || {}), "__official": finalLog.hourlyOfficialWorkers || {}, "__seasonal": finalLog.hourlySeasonalWorkers || {} },
+        hourly_workers: sanitizeHourlyWorkersForWrite(finalLog.hourlyWorkers),
         hourly_official_workers: finalLog.hourlyOfficialWorkers || {},
         hourly_seasonal_workers: finalLog.hourlySeasonalWorkers || {},
       });
       if (error) console.warn('[storage] Lưu production_log lên Supabase:', error.message || error);
-      broadcastTableUpdate('production_logs');
+      broadcastTableUpdate('production_logs', { action: 'upsert', id: finalLog.id });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu production_log:', err?.message || err);
     }
@@ -830,7 +1048,7 @@ export async function deleteProductionLog(id: string): Promise<void> {
     try {
       const { error } = await supabase.from('production_logs').delete().eq('id', id);
       if (error) console.warn('[storage] Xóa production_log trên Supabase:', error.message || error);
-      broadcastTableUpdate('production_logs');
+      broadcastTableUpdate('production_logs', { action: 'delete', id });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi xóa production_log:', err?.message || err);
     }
@@ -847,7 +1065,7 @@ export async function deleteMultipleProductionLogs(ids: string[]): Promise<void>
     try {
       const { error } = await supabase.from('production_logs').delete().in('id', ids);
       if (error) console.warn('[storage] Xóa danh sách duplicate production_logs trên Supabase:', error.message || error);
-      broadcastTableUpdate('production_logs');
+      broadcastTableUpdate('production_logs', { action: 'delete_many', ids });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi xóa nhiều production_logs:', err?.message || err);
     }
@@ -857,19 +1075,25 @@ export async function deleteMultipleProductionLogs(ids: string[]): Promise<void>
 export async function deleteProductionLogsForModel(date: string, shift: string, productId: string, productCode?: string): Promise<void> {
   const localList = getLocal<ProductionLog[]>(STORAGE_KEYS.PRODUCTION_LOGS, INITIAL_PRODUCTION_LOGS);
   const targetIds = [productId, productCode].filter(Boolean) as string[];
+  const removedIds: string[] = [];
   const filtered = localList.filter(l => {
     if (l.date === date && (l.shift || '').trim() === (shift || '').trim()) {
-      if (targetIds.includes(l.productId)) return false;
+      if (targetIds.includes(l.productId)) {
+        removedIds.push(l.id);
+        return false;
+      }
     }
     return true;
   });
   setLocal(STORAGE_KEYS.PRODUCTION_LOGS, filtered);
 
-  if (supabase && isSupabaseConfigured) {
+  if (supabase && isSupabaseConfigured && targetIds.length > 0) {
     try {
-      await supabase.from('production_logs').delete().eq('work_date', date).in('product_code', targetIds);
-      await supabase.from('production_logs').delete().eq('date', date).in('productId', targetIds);
-      broadcastTableUpdate('production_logs');
+      if (hasGranularSchema === true) {
+        await supabase.from('production_logs').delete().eq('work_date', date).in('product_code', targetIds);
+      }
+      await supabase.from('production_logs').delete().eq('date', date).in('product_id', targetIds);
+      broadcastTableUpdate('production_logs', { action: removedIds.length > 0 ? 'delete_many' : 'refresh', ids: removedIds });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi xóa model khỏi production_logs:', err?.message || err);
     }
@@ -923,13 +1147,17 @@ export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void>
         shift: log.shift,
         technician_name: log.technicianName,
         hourly_actuals: log.hourlyActuals || {},
-        hourly_workers: { ...(log.hourlyWorkers || {}), "__official": log.hourlyOfficialWorkers || {}, "__seasonal": log.hourlySeasonalWorkers || {} },
+        hourly_workers: sanitizeHourlyWorkersForWrite(log.hourlyWorkers),
         hourly_official_workers: log.hourlyOfficialWorkers || {},
         hourly_seasonal_workers: log.hourlySeasonalWorkers || {},
       }));
       const { error } = await supabase.from('production_logs').upsert(rows);
       if (error) console.warn('[storage] Upsert production_logs lên Supabase:', error.message || error);
-      broadcastTableUpdate('production_logs');
+      const changedIds = normalizedLogs.map((l) => l.id).filter(Boolean);
+      broadcastTableUpdate(
+        'production_logs',
+        changedIds.length <= 20 ? { action: 'upsert_many', ids: changedIds } : { action: 'refresh' }
+      );
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi upsert production_logs:', err?.message || err);
     }
@@ -959,13 +1187,13 @@ export async function saveAllProductionLogs(logs: ProductionLog[]): Promise<void
         shift: log.shift,
         technician_name: log.technicianName,
         hourly_actuals: log.hourlyActuals || {},
-        hourly_workers: { ...(log.hourlyWorkers || {}), "__official": log.hourlyOfficialWorkers || {}, "__seasonal": log.hourlySeasonalWorkers || {} },
+        hourly_workers: sanitizeHourlyWorkersForWrite(log.hourlyWorkers),
         hourly_official_workers: log.hourlyOfficialWorkers || {},
         hourly_seasonal_workers: log.hourlySeasonalWorkers || {},
       }));
       const { error } = await supabase.from('production_logs').upsert(rows);
       if (error) console.warn('[storage] Lưu trữ production_logs lên Supabase:', error.message || error);
-      broadcastTableUpdate('production_logs');
+      broadcastTableUpdate('production_logs', { action: 'refresh' });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu production_logs lên Supabase:', err?.message || err);
     }
@@ -1052,7 +1280,15 @@ export async function fetchShiftProductionLogs(
     if (hasGranularSchema === true) {
       let res: any = null;
       try {
-        res = await withTimeout<any>(supabase.from('production_logs').select('*').eq('work_date', selectedDate), 2500);
+        res = await withTimeout<any>(
+          (signal) =>
+            supabase!
+              .from('production_logs')
+              .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS_GRANULAR)
+              .eq('work_date', selectedDate)
+              .abortSignal(signal),
+          10000
+        );
       } catch (e: any) {
         res = { error: e };
       }
@@ -1061,7 +1297,15 @@ export async function fetchShiftProductionLogs(
       if (res?.error && (res.error.code === 'PGRST204' || res.error.code === '42703' || res.error.message?.includes('work_date') || res.error.message?.includes('schema cache'))) {
         hasGranularSchema = false;
         try {
-          res = await withTimeout<any>(supabase.from('production_logs').select('*').eq('date', selectedDate), 2500);
+          res = await withTimeout<any>(
+            (signal) =>
+              supabase!
+                .from('production_logs')
+                .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+                .eq('date', selectedDate)
+                .abortSignal(signal),
+            10000
+          );
         } catch (e: any) {
           res = { error: e };
         }
@@ -1075,10 +1319,18 @@ export async function fetchShiftProductionLogs(
       }
       rows = res?.data || [];
     } else {
-      // Schema tiêu chuẩn (cột date)
+      // Schema tiêu chuẩn (cột date) — chỉ select đúng các cột cần thiết
       let res: any = null;
       try {
-        res = await withTimeout<any>(supabase.from('production_logs').select('*').eq('date', selectedDate), 2500);
+        res = await withTimeout<any>(
+          (signal) =>
+            supabase!
+              .from('production_logs')
+              .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+              .eq('date', selectedDate)
+              .abortSignal(signal),
+          10000
+        );
       } catch (e: any) {
         res = { error: e };
       }
@@ -1341,11 +1593,16 @@ export async function getMonthlyPlan(): Promise<MonthlyPlanData> {
 
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('monthly_plan')
-        .select('id, plan_data')
-        .eq('id', 'default_plan')
-        .single();
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('monthly_plan')
+            .select(DB_SELECT_COLUMNS.MONTHLY_PLAN)
+            .eq('id', 'default_plan')
+            .abortSignal(signal)
+            .single(),
+        10000
+      );
 
       if (!error && data && data.plan_data) {
         setLocal(STORAGE_KEYS.MONTHLY_PLAN, data.plan_data);
@@ -1389,11 +1646,16 @@ export async function getMonthlyTargets(): Promise<Record<string, number>> {
 
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('monthly_targets')
-        .select('id, targets_data')
-        .eq('id', 'default_targets')
-        .single();
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('monthly_targets')
+            .select(DB_SELECT_COLUMNS.MONTHLY_TARGETS)
+            .eq('id', 'default_targets')
+            .abortSignal(signal)
+            .single(),
+        10000
+      );
 
       if (!error && data && data.targets_data) {
         setLocal(STORAGE_KEYS.MONTHLY_TARGETS, data.targets_data);
@@ -1449,11 +1711,16 @@ export async function getMonthlyMetrics(year: 2025 | 2026): Promise<MonthlyMetri
 
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('monthly_metrics')
-        .select('id, year, metrics_data')
-        .eq('id', `metrics_${year}`)
-        .single();
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('monthly_metrics')
+            .select(DB_SELECT_COLUMNS.MONTHLY_METRICS)
+            .eq('id', `metrics_${year}`)
+            .abortSignal(signal)
+            .single(),
+        10000
+      );
 
       if (!error && data && data.metrics_data) {
         const guarded = enforceLocked2026(data.metrics_data as MonthlyMetric[]);
@@ -1533,20 +1800,22 @@ export async function getAllDailyReports(): Promise<AllDailyReportsBundle> {
   if (supabase && isSupabaseConfigured) {
     try {
       const { data, error } = await withTimeout<any>(
-        supabase
-          .from('daily_reports')
-          .select('id, report_type, report_data, updated_at')
-          .in('id', [
-            'gas_daily_reports',
-            'assembly_daily_reports',
-            'monthly_scrap_report',
-            'weekly_scrap_report',
-            'weekly_dclr_error',
-            'monthly_dclr_error',
-            'declared_imeis',
-            'scanned_imeis',
-          ]),
-        4000
+        (signal) =>
+          supabase!
+            .from('daily_reports')
+            .select(DB_SELECT_COLUMNS.DAILY_REPORTS_BUNDLE)
+            .in('id', [
+              'gas_daily_reports',
+              'assembly_daily_reports',
+              'monthly_scrap_report',
+              'weekly_scrap_report',
+              'weekly_dclr_error',
+              'monthly_dclr_error',
+              'declared_imeis',
+              'scanned_imeis',
+            ])
+            .abortSignal(signal),
+        15000
       );
 
       if (!error && data && data.length > 0) {
@@ -1878,6 +2147,17 @@ export async function saveDeclaredImeis(records: any[], timestamp?: number): Pro
   const ts = timestamp || Date.now();
   setLocal(STORAGE_KEYS.DECLARED_IMEIS, records);
   setLocal('sunhouse_declared_imeis_ts', ts);
+
+  // Đồng bộ nội bộ đa tab trên cùng máy (0 Egress)
+  try {
+    if (localTabChannel) {
+      localTabChannel.postMessage({
+        event: 'table_sync_event',
+        payload: { table: 'daily_reports', subType: 'declared_imeis', data: records, timestamp: ts, senderId: CLIENT_SESSION_ID },
+      });
+    }
+  } catch (e) {}
+
   if (supabase && isSupabaseConfigured) {
     try {
       const { error } = await supabase.from('daily_reports').upsert({
@@ -1887,7 +2167,8 @@ export async function saveDeclaredImeis(records: any[], timestamp?: number): Pro
         updated_at: new Date(ts).toISOString(),
       });
       if (error) console.warn('[storage] Lưu declared_imeis lên Supabase:', error.message || error);
-      broadcastTableUpdate('daily_reports', { subType: 'declared_imeis', data: records, timestamp: ts });
+      // Tối ưu Egress: chỉ gửi tín hiệu nhẹ qua Broadcast, máy khác tự nạp lại nếu timestamp mới hơn
+      broadcastTableUpdate('daily_reports', { subType: 'declared_imeis', timestamp: ts });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu declared_imeis:', err?.message || err);
     }
@@ -1898,11 +2179,16 @@ export async function getScannedImeis(): Promise<any[]> {
   const localList = getLocal<any[]>(STORAGE_KEYS.SCANNED_IMEIS, []);
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('daily_reports')
-        .select('report_data, updated_at')
-        .eq('id', 'scanned_imeis')
-        .maybeSingle();
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('daily_reports')
+            .select('report_data, updated_at')
+            .eq('id', 'scanned_imeis')
+            .abortSignal(signal)
+            .maybeSingle(),
+        12000
+      );
 
       if (!error && data && data.report_data !== undefined) {
         const cloudList = Array.isArray(data.report_data) ? data.report_data : [];
@@ -1936,7 +2222,7 @@ export async function saveScannedImeis(records: any[], timestamp?: number): Prom
   setLocal(STORAGE_KEYS.SCANNED_IMEIS, records);
   setLocal('sunhouse_scanned_imeis_ts', ts);
 
-  // Phát broadcast cục bộ ngay lập tức cho các tab khác
+  // Phát broadcast cục bộ ngay lập tức cho các tab khác (0 Egress)
   try {
     if (localTabChannel) {
       localTabChannel.postMessage({
@@ -1955,22 +2241,29 @@ export async function saveScannedImeis(records: any[], timestamp?: number): Prom
         updated_at: new Date(ts).toISOString(),
       });
       if (error) console.warn('[storage] Lưu scanned_imeis lên Supabase:', error.message || error);
-      broadcastTableUpdate('daily_reports', { subType: 'scanned_imeis', data: records, timestamp: ts });
+      // Tối ưu Egress: chỉ gửi tín hiệu nhẹ qua Broadcast, không nhân bản toàn bộ mảng IMEI ra tất cả máy
+      broadcastTableUpdate('daily_reports', { subType: 'scanned_imeis', timestamp: ts });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu scanned_imeis:', err?.message || err);
     }
   }
 }
 
-// Bảng nhật ký giao dịch (Transactions) - Giới hạn 100 bản ghi mới nhất để tiết kiệm tối đa Egress
+// Bảng nhật ký giao dịch (Transactions) - Giới hạn tối đa 100 bản ghi mới nhất để tiết kiệm tối đa Egress
 export async function getTransactions(limit: number = 100): Promise<any[]> {
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('transactions')
-        .select('id, type, amount, status, reference_id, created_at, metadata')
-        .order('created_at', { ascending: false })
-        .limit(limit);
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 100));
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('transactions')
+            .select(DB_SELECT_COLUMNS.TRANSACTIONS)
+            .order('created_at', { ascending: false })
+            .limit(safeLimit)
+            .abortSignal(signal),
+        10000
+      );
 
       if (!error && data) return data;
     } catch (err) {
@@ -1980,15 +2273,21 @@ export async function getTransactions(limit: number = 100): Promise<any[]> {
   return [];
 }
 
-// Bảng nhật ký nhãn/tem (Labels) - Giới hạn 100 bản ghi mới nhất để tiết kiệm tối đa Egress
+// Bảng nhật ký nhãn/tem (Labels) - Giới hạn tối đa 100 bản ghi mới nhất để tiết kiệm tối đa Egress
 export async function getLabels(limit: number = 100): Promise<any[]> {
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('labels')
-        .select('id, imei, product_id, status, print_date, batch_number')
-        .order('print_date', { ascending: false })
-        .limit(limit);
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 100));
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('labels')
+            .select(DB_SELECT_COLUMNS.LABELS)
+            .order('print_date', { ascending: false })
+            .limit(safeLimit)
+            .abortSignal(signal),
+        10000
+      );
 
       if (!error && data) return data;
     } catch (err) {
@@ -1998,14 +2297,21 @@ export async function getLabels(limit: number = 100): Promise<any[]> {
   return [];
 }
 
-// Bảng tồn kho (Inventory) - Chỉ chọn các cột cần thiết
-export async function getInventory(): Promise<any[]> {
+// Bảng tồn kho (Inventory) - Chỉ chọn các cột cần thiết & giới hạn an toàn
+export async function getInventory(limit: number = 500): Promise<any[]> {
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('inventory')
-        .select('id, product_id, quantity, warehouse, updated_at')
-        .order('updated_at', { ascending: false });
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 500, 500));
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('inventory')
+            .select(DB_SELECT_COLUMNS.INVENTORY)
+            .order('updated_at', { ascending: false })
+            .limit(safeLimit)
+            .abortSignal(signal),
+        10000
+      );
 
       if (!error && data) return data;
     } catch (err) {
@@ -2015,15 +2321,21 @@ export async function getInventory(): Promise<any[]> {
   return [];
 }
 
-// Bảng lệnh sản xuất (Production Orders) - Giới hạn 100 bản ghi gần nhất
+// Bảng lệnh sản xuất (Production Orders) - Giới hạn tối đa 100 bản ghi gần nhất
 export async function getProductionOrders(limit: number = 100): Promise<any[]> {
   if (supabase && isSupabaseConfigured) {
     try {
-      const { data, error } = await supabase
-        .from('production_orders')
-        .select('id, order_code, product_id, target_quantity, status, start_date, end_date')
-        .order('start_date', { ascending: false })
-        .limit(limit);
+      const safeLimit = Math.max(1, Math.min(Number(limit) || 100, 100));
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('production_orders')
+            .select(DB_SELECT_COLUMNS.PRODUCTION_ORDERS)
+            .order('start_date', { ascending: false })
+            .limit(safeLimit)
+            .abortSignal(signal),
+        10000
+      );
 
       if (!error && data) return data;
     } catch (err) {
@@ -2089,11 +2401,16 @@ export async function getFormDraft(date: string, shift: string): Promise<FormDra
   if (supabase && isSupabaseConfigured) {
     try {
       const draftId = `draft_${date || ''}_${(shift || '').replace(/[^a-zA-Z0-9]/g, '_')}`;
-      const { data, error } = await supabase
-        .from('daily_reports')
-        .select('report_data')
-        .eq('id', draftId)
-        .maybeSingle();
+      const { data, error } = await withTimeout<any>(
+        (signal) =>
+          supabase!
+            .from('daily_reports')
+            .select('report_data')
+            .eq('id', draftId)
+            .abortSignal(signal)
+            .maybeSingle(),
+        8000
+      );
 
       if (!error && data?.report_data) {
         const cloudDraft = data.report_data as FormDraftData;
@@ -2121,13 +2438,17 @@ export async function saveFormDraft(draft: FormDraftData): Promise<void> {
     try {
       const draftId = `draft_${draft.date || ''}_${(draft.shift || '').replace(/[^a-zA-Z0-9]/g, '_')}`;
       const { error } = await withTimeout<any>(
-        supabase.from('daily_reports').upsert({
-          id: draftId,
-          report_type: 'form_draft',
-          report_data: draft,
-          updated_at: new Date().toISOString(),
-        }),
-        2500
+        (signal) =>
+          supabase!
+            .from('daily_reports')
+            .upsert({
+              id: draftId,
+              report_type: 'form_draft',
+              report_data: draft,
+              updated_at: new Date().toISOString(),
+            })
+            .abortSignal(signal),
+        8000
       );
       if (error) console.warn('[storage] Lưu form draft lên Supabase:', error.message || error);
       broadcastTableUpdate('daily_reports', { subType: 'form_draft', draftId, data: draft, senderId: CLIENT_SESSION_ID, timestamp: Date.now() });
@@ -2243,10 +2564,53 @@ export interface RealtimeCallbacks {
   onSyncSignal?: (payload: any) => void;
 }
 
+// Singleton & Ref-counting cho kênh postgres_changes:
+// CHỈ duy trì lắng nghe Realtime cho 3 bảng dữ liệu biến động liên tục: inventory, transactions, production_orders.
+// Các bảng còn lại (production_logs, attendance_records, workers, products, monthly_*, daily_reports)
+// đồng bộ tức thì 100% qua kênh Broadcast nhẹ (sunhouse_live_form_room) + tải đúng bản ghi thay đổi để tối ưu tối đa Egress & Connection Quota.
+const REALTIME_TABLES = ['inventory', 'transactions', 'production_orders'] as const;
+type RealtimeTableName = (typeof REALTIME_TABLES)[number];
+
+let activeRealtimeChannel: any = null;
+let activeRealtimeSubscribers = 0;
+const realtimeTableListeners: Record<RealtimeTableName, Set<(payload: any) => void>> = {
+  inventory: new Set(),
+  transactions: new Set(),
+  production_orders: new Set(),
+};
+
+function ensureSingletonRealtimeChannel(): any {
+  if (!supabase || !isSupabaseConfigured) return null;
+  if (!activeRealtimeChannel) {
+    let channel = supabase.channel('sunhouse_realtime_hot_tables');
+
+    REALTIME_TABLES.forEach((table) => {
+      channel = channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table },
+        (payload) => {
+          realtimeTableListeners[table].forEach((fn) => {
+            try { fn(payload); } catch (e) { console.warn(`[Realtime] Lỗi xử lý sự kiện bảng ${table}:`, e); }
+          });
+        }
+      );
+    });
+
+    activeRealtimeChannel = channel;
+    channel.subscribe((status: string) => {
+      if (status === 'SUBSCRIBED') {
+        console.log('[Realtime] Đã kết nối kênh singleton cho inventory, transactions, production_orders');
+      }
+    });
+  }
+  return activeRealtimeChannel;
+}
+
 /**
  * Đăng ký lắng nghe Realtime tối ưu băng thông (Egress) và Connection Quota:
- * - Chỉ tạo event listener cho đúng các bảng có callback thực tế.
- * - Cung cấp hàm cleanup (unsubscribe) đảm bảo không bị trùng lặp kết nối khi component re-render.
+ * - postgres_changes CHỈ lắng nghe 3 bảng biến động liên tục: inventory, transactions, production_orders.
+ * - Dùng cơ chế singleton + ref-counting chống tạo duplicate connection khi component re-render hoặc React StrictMode.
+ * - Trả về hàm cleanup (unsubscribe) đảm bảo đóng kết nối sạch sẽ khi unmount.
  */
 export function subscribeToRealtime(callbacks: RealtimeCallbacks): () => void {
   if (!supabase || !isSupabaseConfigured) {
@@ -2254,130 +2618,26 @@ export function subscribeToRealtime(callbacks: RealtimeCallbacks): () => void {
   }
 
   try {
-    const channelName = `sunhouse_realtime_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-    let channel = supabase.channel(channelName);
+    const addedTableListeners: Array<{ table: RealtimeTableName; fn: (payload: any) => void }> = [];
+    const registerHotTable = (table: RealtimeTableName, fn?: (payload: any) => void) => {
+      if (!fn) return;
+      realtimeTableListeners[table].add(fn);
+      addedTableListeners.push({ table, fn });
+    };
 
-    // 1. Lắng nghe các bảng biến động liên tục
-    if (callbacks.onProductionLogsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'production_logs' },
-        (payload) => {
-          callbacks.onProductionLogsChange?.(payload);
-        }
-      );
+    // 1. Chỉ lắng nghe postgres_changes cho các bảng dữ liệu biến động liên tục
+    registerHotTable('inventory', callbacks.onInventoryChange);
+    registerHotTable('transactions', callbacks.onTransactionsChange);
+    registerHotTable('production_orders', callbacks.onProductionOrdersChange);
+
+    if (addedTableListeners.length > 0) {
+      ensureSingletonRealtimeChannel();
+      activeRealtimeSubscribers++;
     }
 
-    if (callbacks.onAttendanceChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'attendance_records' },
-        (payload) => {
-          callbacks.onAttendanceChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onTransactionsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'transactions' },
-        (payload) => {
-          callbacks.onTransactionsChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onInventoryChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'inventory' },
-        (payload) => {
-          callbacks.onInventoryChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onProductionOrdersChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'production_orders' },
-        (payload) => {
-          callbacks.onProductionOrdersChange?.(payload);
-        }
-      );
-    }
-
-    // 2. Lắng nghe các bảng cấu hình / danh mục / kế hoạch
-    if (callbacks.onWorkersChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'workers' },
-        (payload) => {
-          callbacks.onWorkersChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onProductsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'products' },
-        (payload) => {
-          callbacks.onProductsChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onMonthlyPlanChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'monthly_plan' },
-        (payload) => {
-          callbacks.onMonthlyPlanChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onMonthlyTargetsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'monthly_targets' },
-        (payload) => {
-          callbacks.onMonthlyTargetsChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onMonthlyMetricsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'monthly_metrics' },
-        (payload) => {
-          callbacks.onMonthlyMetricsChange?.(payload);
-        }
-      );
-    }
-
-    if (callbacks.onDailyReportsChange) {
-      channel = channel.on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'daily_reports' },
-        (payload) => {
-          callbacks.onDailyReportsChange?.(payload);
-        }
-      );
-    }
-
-    channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        console.log('[Realtime] Kênh đồng bộ postgres_changes đã sẵn sàng');
-      }
-    });
-
-    // 3. Đăng ký phòng Broadcast chung (sunhouse_live_form_room) để đồng bộ tức thì các tab/thiết bị
+    // 2. Đăng ký phòng Broadcast chung (sunhouse_live_form_room) để đồng bộ tức thì 100% giữa các máy trạm
+    // với chi phí Egress cực thấp (không tốn WAL/postgres_changes cho các bảng ít biến động hoặc bản ghi lớn).
     const unsubs: (() => void)[] = [];
-    // Đảm bảo kênh broadcast đã được khởi tạo và subscribe
     getSharedBroadcastChannel();
 
     if (callbacks.onLiveFormChange) {
@@ -2407,13 +2667,36 @@ export function subscribeToRealtime(callbacks: RealtimeCallbacks): () => void {
       }));
     }
 
-    // Cleanup function để hủy kết nối channel và tháo gỡ listeners khi unmount
+    // Cleanup function idempotent: tháo gỡ listeners và gọi unsubscribe() đóng channel khi không còn subscriber
+    let isCleanedUp = false;
     return () => {
+      if (isCleanedUp) return;
+      isCleanedUp = true;
+
       try {
-        unsubs.forEach(fn => {
+        unsubs.forEach((fn) => {
           try { fn(); } catch (e) {}
         });
-        supabase?.removeChannel(channel);
+
+        if (addedTableListeners.length > 0) {
+          addedTableListeners.forEach(({ table, fn }) => {
+            realtimeTableListeners[table].delete(fn);
+          });
+          activeRealtimeSubscribers = Math.max(0, activeRealtimeSubscribers - 1);
+
+          if (activeRealtimeSubscribers === 0 && activeRealtimeChannel) {
+            const ch = activeRealtimeChannel;
+            activeRealtimeChannel = null;
+            try {
+              ch.unsubscribe?.();
+              supabase?.removeChannel(ch);
+            } catch (e) {
+              console.warn('[Realtime] Lỗi hủy đăng ký kênh singleton:', e);
+            }
+          }
+        }
+
+        cleanupSharedBroadcastIfIdle();
       } catch (err) {
         console.warn('[Realtime] Lỗi dọn dẹp kênh kết nối:', err);
       }

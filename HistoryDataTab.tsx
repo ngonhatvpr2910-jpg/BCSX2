@@ -420,8 +420,8 @@ export const HistoryDataTab = ({
                       </div>
                     </div>
 
-                    <div className="h-[400px]">
-                      <ResponsiveContainer width="99%" height="100%">
+                    <div className="h-[400px] w-full min-w-0">
+                      <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                         <ComposedChart data={simulatedHistoryMetrics} margin={{ top: 40, right: 10, left: -10, bottom: 5 }}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                           <XAxis dataKey="month" fontSize={11} stroke="#64748b" interval={0} />
@@ -528,8 +528,8 @@ export const HistoryDataTab = ({
                       </div>
                     </div>
 
-                    <div className="h-[400px]">
-                      <ResponsiveContainer width="99%" height="100%">
+                    <div className="h-[400px] w-full min-w-0">
+                      <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                         <BarChart data={yearlyCumulativeCompareData} margin={{ top: 40, right: 30, left: -10, bottom: 5 }} barGap={12}>
                           <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                           <XAxis dataKey="name" fontSize={11} stroke="#64748b" />

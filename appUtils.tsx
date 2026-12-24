@@ -328,8 +328,9 @@ export function getProductModelCode(name: string, fallbackCode?: string): string
 
 export const YAXIS_DOMAIN: [number, "auto"] = [0, "auto"];
 
-// Bộ nhớ đệm O(1) tăng tốc độ nhận diện Canonical Key cho Model
-const canonicalKeyCache = new Map<string, string>();
+// Bộ nhớ đệm O(1) tăng tốc độ nhận diện Canonical Key cho Model (tách theo prodList để không bị cache cũ khi dữ liệu cập nhật)
+const canonicalKeyCacheByList = new WeakMap<readonly any[], Map<string, string>>();
+const emptyListCanonicalCache = new Map<string, string>();
 
 // Lấy Canonical Key đại diện duy nhất cho một Model
 export function getCanonicalProductKey(prodOrId: any, prodList: any[] = []): string {
@@ -342,29 +343,45 @@ export function getCanonicalProductKey(prodOrId: any, prodList: any[] = []): str
   }
 
   const c = String(prodOrId).trim().toUpperCase();
-  if (canonicalKeyCache.has(c)) {
-    return canonicalKeyCache.get(c)!;
+  if (!c) return "";
+
+  let listCache: Map<string, string>;
+  if (Array.isArray(prodList) && prodList.length > 0) {
+    const existing = canonicalKeyCacheByList.get(prodList);
+    if (existing) {
+      listCache = existing;
+    } else {
+      listCache = new Map<string, string>();
+      canonicalKeyCacheByList.set(prodList, listCache);
+    }
+  } else {
+    listCache = emptyListCanonicalCache;
   }
 
+  const cached = listCache.get(c);
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const cleanedC = cleanModelCode(c);
   let resolvedKey = "";
-  const found = prodList.find(x => 
-    (x.id && String(x.id).trim().toUpperCase() === c) || 
-    (x.code && String(x.code).trim().toUpperCase() === c) || 
-    (x.code && cleanModelCode(x.code) === cleanModelCode(c)) ||
+  const found = prodList.find(x =>
+    (x.id && String(x.id).trim().toUpperCase() === c) ||
+    (x.code && String(x.code).trim().toUpperCase() === c) ||
+    (x.code && cleanModelCode(x.code) === cleanedC) ||
     (x.name && getProductModelCode(x.name, x.code) === c)
   );
 
   if (found) {
     const code = getProductModelCode(found.name, found.code);
     resolvedKey = code ? code.toUpperCase() : (found.code ? cleanModelCode(found.code) : String(found.id).trim().toUpperCase());
-    if (c && resolvedKey) {
-      canonicalKeyCache.set(c, resolvedKey);
-    }
   } else {
     const directExtracted = getProductModelCode(c);
-    resolvedKey = directExtracted ? directExtracted.toUpperCase() : cleanModelCode(c);
+    resolvedKey = directExtracted ? directExtracted.toUpperCase() : cleanedC;
   }
 
+  // Luôn lưu cache cả khi không tìm thấy trong prodList để tránh quét lặp O(N^2)
+  listCache.set(c, resolvedKey);
   return resolvedKey;
 }
 

@@ -59,7 +59,7 @@ import {
 import {
   FormModelItem,
   getStandardYearWeeks,
-  isSameProduct,
+  getCanonicalProductKey,
   resolveLogEquivalentFactor,
 } from './appUtils';
 import {
@@ -311,11 +311,11 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const todayStr = `${y}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
       now.getDate()
     ).padStart(2, '0')}`;
-    const match = getStandardYearWeeks(selectedYear).find((w) =>
+    const match = yearWeeks.find((w) =>
       w.days.some((d) => d.dateStr === todayStr)
     );
     return match ? match.id : selectedReportWeek;
-  }, [selectedYear, selectedReportWeek]);
+  }, [yearWeeks, selectedReportWeek]);
 
   // Read AutoDailyTracking saved overrides & rosters so everything stays 100% synced
   const autoDailyOverrides = useMemo(
@@ -374,6 +374,104 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     return map;
   }, [attendanceLogs]);
 
+  // O(1) product lookup & factor cache (eliminates O(days * plan * products^2) freeze)
+  const productCatalog = useMemo(() => {
+    const execPool = [...products, ...SUNHOUSE_PRODUCTS];
+    const byIdExact = new Map<string, ProductDefinition>();
+    const byCanonicalKey = new Map<string, ProductDefinition>();
+    const resolvedCache = new Map<string, ProductDefinition | undefined>();
+    const factorCache = new Map<string, number>();
+
+    const indexList = (list: ProductDefinition[]) => {
+      for (const p of list) {
+        if (!p) continue;
+        if (p.id && !byIdExact.has(p.id)) byIdExact.set(p.id, p);
+        const key = getCanonicalProductKey(p, execPool);
+        if (key && !byCanonicalKey.has(key)) byCanonicalKey.set(key, p);
+      }
+    };
+    indexList(products);
+    indexList(SUNHOUSE_PRODUCTS);
+
+    const resolveProduct = (prodId?: string): ProductDefinition | undefined => {
+      if (!prodId) return undefined;
+      if (resolvedCache.has(prodId)) return resolvedCache.get(prodId);
+      let found = byIdExact.get(prodId);
+      if (!found) {
+        const key = getCanonicalProductKey(prodId, execPool);
+        if (key) found = byCanonicalKey.get(key);
+      }
+      resolvedCache.set(prodId, found);
+      return found;
+    };
+
+    const resolveFactor = (log: {
+      productId?: string;
+      productName?: string;
+      equivalentFactor?: number;
+    }): number => {
+      const fKey = `${log.productId || ''}|${log.productName || ''}|${log.equivalentFactor ?? ''}`;
+      const cached = factorCache.get(fKey);
+      if (cached !== undefined) return cached;
+      const val = resolveLogEquivalentFactor(log, products);
+      factorCache.set(fKey, val);
+      return val;
+    };
+
+    return { execPool, resolveProduct, resolveFactor };
+  }, [products]);
+
+  // Pre-aggregate monthlyPlan KHSX once per (ymKey, dayNum, line)
+  const monthlyPlanKhsxByDay = useMemo(() => {
+    const byYm = new Map<string, Map<number, { RO: number; BG: number; RMA: number }>>();
+    Object.entries(monthlyPlan).forEach(([ymKey, mPlan]) => {
+      if (!mPlan || typeof mPlan !== 'object') return;
+      const dayMap = new Map<number, { RO: number; BG: number; RMA: number }>();
+      Object.entries(mPlan).forEach(([prodId, dayRec]) => {
+        if (!dayRec || typeof dayRec !== 'object') return;
+        const pDef = productCatalog.resolveProduct(prodId);
+        const grp = getGroupForProd(pDef || { id: prodId, code: prodId });
+        const factor = productCatalog.resolveFactor({
+          productId: pDef?.id || prodId,
+          productName: pDef?.name || prodId,
+          equivalentFactor: pDef?.factor || 1,
+        });
+        Object.entries(dayRec).forEach(([dayKey, rawQty]) => {
+          const qty = Number(rawQty) || 0;
+          if (qty <= 0) return;
+          const dayNum = Number(dayKey);
+          if (!dayNum || dayNum < 1 || dayNum > 31) return;
+          let entry = dayMap.get(dayNum);
+          if (!entry) {
+            entry = { RO: 0, BG: 0, RMA: 0 };
+            dayMap.set(dayNum, entry);
+          }
+          entry[grp] += qty * factor;
+        });
+      });
+      byYm.set(ymKey, dayMap);
+    });
+    return byYm;
+  }, [monthlyPlan, productCatalog]);
+
+  // Pre-index scrap items by weekKey
+  const scrapItemsByWeek = useMemo(() => {
+    const map = new Map<string, ExecScrapItem[]>();
+    store.scrapItems.forEach((it) => {
+      const arr = map.get(it.weekKey);
+      if (arr) arr.push(it);
+      else map.set(it.weekKey, [it]);
+    });
+    return map;
+  }, [store.scrapItems]);
+
+  // Per-render caches so each (dateStr, line) is computed at most once per render
+  const sharedBgRmaCache = new Map<
+    string,
+    { officialPeople: number; rosterPeople: number; absentPeople: number; hasSharedData: boolean }
+  >();
+  const dayLineStatsCache = new Map<string, DailyAggStats>();
+
   // Helper: peak people in form
   const formLivePeople = useMemo(() => {
     const peak = (map: Record<string, number>) => {
@@ -402,6 +500,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     absentPeople: number;
     hasSharedData: boolean;
   } => {
+    const cachedShared = sharedBgRmaCache.get(dateStr);
+    if (cachedShared) return cachedShared;
     const [yStr, mStr] = dateStr.split('-');
     const ymKey = `${yStr}-${mStr}`;
     const bgRmaOv = autoDailyOverrides[`BG_RMA_${ymKey}`]?.[dateStr] || {};
@@ -522,41 +622,23 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const absentPeople =
       bgRmaOv.tongNhanSuNghi !== undefined ? bgRmaOv.tongNhanSuNghi : absentAuto;
 
-    return { officialPeople, rosterPeople, absentPeople, hasSharedData };
+    const sharedRes = { officialPeople, rosterPeople, absentPeople, hasSharedData };
+    sharedBgRmaCache.set(dateStr, sharedRes);
+    return sharedRes;
   };
 
   // Compute day stats for a specific line ('RO' | 'BG' | 'RMA')
   const getDayLineStats = (dateStr: string, line: 'RO' | 'BG' | 'RMA'): DailyAggStats => {
+    const cacheKey = `${dateStr}|${line}`;
+    const cachedStats = dayLineStatsCache.get(cacheKey);
+    if (cachedStats) return cachedStats;
+
     const [yStr, mStr, dStr] = dateStr.split('-');
     const ymKey = `${yStr}-${mStr}`;
     const dayNum = Number(dStr);
 
-    // 1. KHSX from monthlyPlan
-    let khsxAuto = 0;
-    const mPlan = monthlyPlan[ymKey];
-    if (mPlan) {
-      Object.entries(mPlan).forEach(([prodId, dayRec]) => {
-        if (!dayRec || typeof dayRec !== 'object') return;
-        const execPool = [...products, ...SUNHOUSE_PRODUCTS];
-        const pDef =
-          products.find((p) => p.id === prodId) ||
-          products.find((p) => isSameProduct(p.id, prodId, execPool)) ||
-          SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, execPool));
-        if (getGroupForProd(pDef || { id: prodId, code: prodId }) !== line) return;
-        const qty = Number(dayRec[dayNum]) || 0;
-        if (qty > 0) {
-          const factor = resolveLogEquivalentFactor(
-            {
-              productId: pDef?.id || prodId,
-              productName: pDef?.name || prodId,
-              equivalentFactor: pDef?.factor || 1,
-            },
-            products
-          );
-          khsxAuto += qty * factor;
-        }
-      });
-    }
+    // 1. KHSX from pre-aggregated monthlyPlan
+    const khsxAuto = monthlyPlanKhsxByDay.get(ymKey)?.get(dayNum)?.[line] || 0;
 
     // 2. Production Logs + live form
     const rawLogs = logsByDate.get(dateStr) || [];
@@ -569,7 +651,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     >();
 
     matching.forEach((log) => {
-      const factor = resolveLogEquivalentFactor(log, products);
+      const factor = productCatalog.resolveFactor(log);
       const eq =
         log.equivalentProducts !== undefined && log.equivalentProducts !== null
           ? Number(log.equivalentProducts) || 0
@@ -640,11 +722,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     if (dateStr === formDate) {
       const hasSaved = rawLogs.some((l) => l.shift === formShift && getGroupForLog(l) === line);
       const formHasModel = formModelItems.some((item) => {
-        const execPool = [...products, ...SUNHOUSE_PRODUCTS];
-        const p =
-          products.find((x) => x.id === item.productId) ||
-          products.find((x) => isSameProduct(x.id, item.productId, execPool)) ||
-          SUNHOUSE_PRODUCTS.find((x) => isSameProduct(x.id, item.productId, execPool));
+        const p = productCatalog.resolveProduct(item.productId);
         return (
           getGroupForProd(p) === line &&
           Object.values(item.hourlyActuals || {}).some((v) => (Number(v) || 0) > 0)
@@ -775,7 +853,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
         ? Math.max(0, ((officialPeople - absentPeople) / officialPeople) * 100)
         : 0;
 
-    return {
+    const result: DailyAggStats = {
       khsx,
       actual,
       officialMandays,
@@ -788,6 +866,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       absentPeople,
       attendanceRate,
     };
+    dayLineStatsCache.set(cacheKey, result);
+    return result;
   };
 
   // Aggregate stats over a list of dateStrs
@@ -938,7 +1018,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
   // Helper to resolve Scrap Cost for a week or month (from detailed items -> legacy -> manual)
   const resolveScrapForWeek = (weekNum: number): { RO: number; BG: number; PXLR: number; hasItems: boolean } => {
     const wkKey = `${selectedYear}-W${weekNum}`;
-    const items = store.scrapItems.filter((it) => it.weekKey === wkKey);
+    const items = scrapItemsByWeek.get(wkKey) || [];
     const manual = store.scrapManual.weekly[wkKey] || {};
 
     let ro = 0;
@@ -1179,7 +1259,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       RO: buildForLine('RO'),
       BG: buildForLine('BG'),
     };
-  }, [prodWeeklyRange, store.productivityManual.weekly, productionLogs, selectedYear, currentLiveWeekId, selectedReportWeek]);
+  }, [prodWeeklyRange, store.productivityManual.weekly, productionLogs, monthlyPlanKhsxByDay, productCatalog, attendanceLogs, autoDailyOverrides, autoDailyRosters, officialRosterByGroup, selectedYear, currentLiveWeekId, selectedReportWeek]);
 
   const prodMonthlyChartsData = useMemo(() => {
     const buildForLine = (line: ExecQualityLineKey) =>
@@ -1197,7 +1277,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       RO: buildForLine('RO'),
       BG: buildForLine('BG'),
     };
-  }, [prodMonthsRange, store.productivityManual.monthly, productionLogs, processedMetrics2026, metrics2025, selectedYear]);
+  }, [prodMonthsRange, store.productivityManual.monthly, productionLogs, monthlyPlanKhsxByDay, productCatalog, attendanceLogs, autoDailyOverrides, autoDailyRosters, officialRosterByGroup, processedMetrics2026, metrics2025, selectedYear]);
 
   // =================== SHEET 3 DATA (CHẤT LƯỢNG 4M) ===================
   const qualPeriods = useMemo(() => {
@@ -1411,14 +1491,10 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       };
 
       if (mPlan) {
-        const planPool = [...products, ...SUNHOUSE_PRODUCTS];
         Object.entries(mPlan).forEach(([prodId, dayRec]) => {
           const qty = Number(dayRec?.[dNum]) || 0;
           if (qty <= 0) return;
-          const pDef =
-            products.find((p) => p.id === prodId) ||
-            products.find((p) => isSameProduct(p.id, prodId, planPool)) ||
-            SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, planPool));
+          const pDef = productCatalog.resolveProduct(prodId);
           const grp = getGroupForProd(pDef || { id: prodId, code: prodId });
           const label = formatShortModelLabel(pDef?.name || prodId, pDef?.code || prodId);
           if (grp === 'BG') pushPlanItem(bgItems, label, qty);
@@ -1428,14 +1504,11 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       }
 
       // Fallback to productionLogs planQty if monthlyPlan has no entries for a group on that day
-      const dayLogs = productionLogs.filter((l) => l.date === d.dateStr);
+      const dayLogs = logsByDate.get(d.dateStr) || [];
       dayLogs.forEach((l) => {
         const qty = Number(l.planQty) || 0;
         if (qty <= 0) return;
-        const logPool = [...products, ...SUNHOUSE_PRODUCTS];
-        const pDef =
-          products.find((p) => isSameProduct(p.id, l.productId, logPool)) ||
-          SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, l.productId, logPool));
+        const pDef = productCatalog.resolveProduct(l.productId);
         const grp = getGroupForLog(l);
         const label = formatShortModelLabel(
           pDef?.name || l.productName || l.productId,
@@ -1510,7 +1583,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
         rmaSeas,
       };
     });
-  }, [activeWeekObj, store.manpowerWeeks, activeWeekKey, monthlyPlan, products, productionLogs, attendanceLogs, autoDailyRosters, autoDailyOverrides, officialRosterByGroup]);
+  }, [activeWeekObj, store.manpowerWeeks, activeWeekKey, monthlyPlan, productCatalog, logsByDate, attendanceLogs, autoDailyRosters, autoDailyOverrides, officialRosterByGroup]);
 
   const manpowerSummaryCards = useMemo(() => {
     const ov = store.manpowerWeeks[activeWeekKey] || {};
@@ -2689,8 +2762,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {(['PXLR', 'RO', 'BG'] as ExecQualityLineKey[]).map((line) => (
                 <div key={`wk_${line}`} className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col">
-                  <div className="h-52 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="h-52 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={prodWeeklyChartsData[line]} margin={{ top: 24, right: 12, left: 12, bottom: 4 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                         <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#0f172a', fontWeight: 700 }} />
@@ -2715,8 +2788,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
 
               {(['PXLR', 'RO', 'BG'] as ExecQualityLineKey[]).map((line) => (
                 <div key={`mo_${line}`} className="bg-white rounded-xl border border-slate-200 p-4 flex flex-col">
-                  <div className="h-52 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="h-52 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={prodMonthlyChartsData[line]} margin={{ top: 24, right: 12, left: 12, bottom: 4 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                         <XAxis dataKey="label" tick={{ fontSize: 12, fill: '#0f172a', fontWeight: 700 }} />
@@ -3035,8 +3108,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                     </div>
 
                     {/* Composed Chart */}
-                    <div className="h-48 px-2 pt-3">
-                      <ResponsiveContainer width="100%" height="100%">
+                    <div className="h-48 w-full min-w-0 px-2 pt-3">
+                      <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                         <ComposedChart data={series} margin={{ top: 20, right: 12, left: 12, bottom: 4 }}>
                           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                           <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#475569' }} />
@@ -3245,8 +3318,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                       ))}
                     </div>
                   </div>
-                  <div className="h-52">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="h-52 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={scrapWeeklyChartSeries} margin={{ top: 20, right: 8, left: 0, bottom: 4 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                         <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#334155' }} />
@@ -3263,8 +3336,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                 {/* Monthly Chart */}
                 <div className="rounded-xl border border-slate-200 p-4 bg-white">
                   <div className="text-xs font-black text-slate-900 mb-2">TL Hư Hỏng Tháng (triệu VNĐ)</div>
-                  <div className="h-52">
-                    <ResponsiveContainer width="100%" height="100%">
+                  <div className="h-52 w-full min-w-0">
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={scrapMonthlyChartSeries} margin={{ top: 20, right: 8, left: 0, bottom: 4 }}>
                         <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#e2e8f0" />
                         <XAxis dataKey="label" tick={{ fontSize: 11, fill: '#334155' }} />

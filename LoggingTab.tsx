@@ -1292,7 +1292,7 @@ export const LoggingTab = ({
                           Biểu đồ NSLĐ từng khung giờ
                         </h4>
                         <div className="h-[360px] w-full min-w-0 mt-2">
-                          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                             <ComposedChart data={formHourlyChartData} margin={{ top: 75, right: 10, left: -20, bottom: 5 }}>
                               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
                               <XAxis dataKey="slot" stroke="#64748b" fontSize={12} tickMargin={5} />
@@ -1617,7 +1617,7 @@ export const LoggingTab = ({
                           Phân bổ sản lượng lắp ráp theo khung giờ 1h / ca làm việc {recordsFilterDate !== "ALL" ? `- Ngày ${recordsFilterDate}` : "(Sát thực các ngày)"}
                         </h4>
                         <div className="flex-1 min-h-0 min-w-0 w-full">
-                          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                          <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                             <ComposedChart data={hourlyChartData} margin={{ top: 40, right: 30, left: -25, bottom: 5 }}>
                             <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                             <XAxis

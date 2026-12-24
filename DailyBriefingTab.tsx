@@ -33,11 +33,11 @@ import {
 } from './types';
 import {
   FormModelItem,
+  getCanonicalProductKey,
   getProductModelCode,
   getStandardYearWeeks,
   isCorruptedLogProduct,
   isRawInternalProductId,
-  isSameProduct,
   resolveLogEquivalentFactor,
 } from './appUtils';
 
@@ -592,6 +592,25 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       >();
 
       const catalogPool = [...products, ...SUNHOUSE_PRODUCTS];
+      const prodById = new Map<string, ProductDefinition>();
+      const prodByKey = new Map<string, ProductDefinition>();
+      const catalogById = new Map<string, ProductDefinition>();
+      const catalogByKey = new Map<string, ProductDefinition>();
+      for (const p of products) {
+        if (p.id && !prodById.has(p.id)) prodById.set(p.id, p);
+        const k = getCanonicalProductKey(p, catalogPool);
+        if (k && !prodByKey.has(k)) prodByKey.set(k, p);
+      }
+      for (const p of SUNHOUSE_PRODUCTS) {
+        if (p.id && !catalogById.has(p.id)) catalogById.set(p.id, p);
+        const k = getCanonicalProductKey(p, catalogPool);
+        if (k && !catalogByKey.has(k)) catalogByKey.set(k, p);
+      }
+      const lookupInProducts = (val: string) =>
+        prodById.get(val) || prodByKey.get(getCanonicalProductKey(val, catalogPool));
+      const lookupInCatalog = (val: string) =>
+        catalogById.get(val) || catalogByKey.get(getCanonicalProductKey(val, catalogPool));
+
       const logFallbackNameByProdId = new Map<string, string>();
       productionLogs.forEach((l) => {
         if (l.productId && l.productName && !isCorruptedLogProduct({ id: l.productId, name: l.productName })) {
@@ -601,25 +620,30 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         }
       });
 
+      const resolveCache = new Map<
+        string,
+        { key: string; match: ProductDefinition | undefined; grp: 'RO' | 'BG' | 'RMA'; code: string; name: string; isOrphanRawId: boolean }
+      >();
+
       const resolveCanonicalProduct = (
         rawProdId: string,
         fallbackName?: string,
         fallbackGroup?: ProductGroup
       ) => {
+        const cacheKey = `${rawProdId}|${fallbackName || ''}|${fallbackGroup || ''}`;
+        const cached = resolveCache.get(cacheKey);
+        if (cached) return cached;
+
         const effectiveFallbackName = fallbackName || logFallbackNameByProdId.get(rawProdId);
-        const directMatch =
-          products.find((p) => p.id === rawProdId) ||
-          products.find((p) => isSameProduct(p.id, rawProdId, catalogPool));
+        const directMatch = lookupInProducts(rawProdId);
         const catalogMatch =
           directMatch ||
-          SUNHOUSE_PRODUCTS.find((p) => p.id === rawProdId) ||
-          SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, rawProdId, catalogPool)) ||
+          lookupInCatalog(rawProdId) ||
           (effectiveFallbackName
-            ? products.find((p) => isSameProduct(p.id, effectiveFallbackName, catalogPool)) ||
-              SUNHOUSE_PRODUCTS.find((p) => isSameProduct(p.id, effectiveFallbackName, catalogPool))
+            ? lookupInProducts(effectiveFallbackName) || lookupInCatalog(effectiveFallbackName)
             : undefined);
         const canonicalInProducts = catalogMatch
-          ? products.find((p) => p.id === catalogMatch.id || isSameProduct(p.id, catalogMatch.id, catalogPool)) || catalogMatch
+          ? lookupInProducts(catalogMatch.id) || catalogMatch
           : undefined;
         const grp = canonicalInProducts ? getGroupForProd(canonicalInProducts) : fallbackGroup || 'RO';
         const key = canonicalInProducts ? canonicalInProducts.id : rawProdId;
@@ -634,7 +658,9 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         const isOrphanRawId =
           !canonicalInProducts &&
           (isCorruptedLogProduct({ id: rawProdId, code, name }) || isRawInternalProductId(code));
-        return { key, match: canonicalInProducts, grp: grp === 'MLN' ? ('RO' as const) : grp, code, name, isOrphanRawId };
+        const res = { key, match: canonicalInProducts, grp: grp === 'MLN' ? ('RO' as const) : grp, code, name, isOrphanRawId };
+        resolveCache.set(cacheKey, res);
+        return res;
       };
 
       const matchesDivisionFilter = (grp: 'RO' | 'BG' | 'RMA') => {
@@ -968,14 +994,21 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
 
     // 1. Sum monthlyPlan for the selected month & division
     const monthCatalogPool = [...products, ...SUNHOUSE_PRODUCTS];
+    const mById = new Map<string, ProductDefinition>();
+    const mByKey = new Map<string, ProductDefinition>();
+    for (const p of monthCatalogPool) {
+      if (p.id && !mById.has(p.id)) mById.set(p.id, p);
+      const k = getCanonicalProductKey(p, monthCatalogPool);
+      if (k && !mByKey.has(k)) mByKey.set(k, p);
+    }
+    const resolveMonthProd = (id: string) =>
+      mById.get(id) || mByKey.get(getCanonicalProductKey(id, monthCatalogPool));
+
     let totalPlanFromMonthly = 0;
     const mPlan = monthlyPlan[ymKey] || {};
     Object.entries(mPlan).forEach(([prodId, dayRec]) => {
       if (!dayRec || typeof dayRec !== 'object') return;
-      const match =
-        products.find((p) => p.id === prodId) ||
-        products.find((p) => isSameProduct(p.id, prodId, monthCatalogPool)) ||
-        SUNHOUSE_PRODUCTS.find((p) => p.id === prodId || isSameProduct(p.id, prodId, monthCatalogPool));
+      const match = resolveMonthProd(prodId);
       if (!match && isRawInternalProductId(prodId)) return;
       const grp = match ? getGroupForProd(match) : 'RO';
       if (!matchesDivGroup(grp)) return;
@@ -1000,10 +1033,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
 
       if (dateStr === formDate) {
         formModelItems.forEach((item) => {
-          const match =
-            products.find((p) => p.id === item.productId) ||
-            products.find((p) => isSameProduct(p.id, item.productId, monthCatalogPool)) ||
-            SUNHOUSE_PRODUCTS.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, monthCatalogPool));
+          const match = resolveMonthProd(item.productId);
           const grp = match ? getGroupForProd(match) : 'RO';
           if (!matchesDivGroup(grp)) return;
           const hasSavedShift = rawLogs.some(

@@ -385,8 +385,8 @@ export const DashboardTab = ({
                   <h4 className="text-sm font-semibold text-white">Biểu đồ Tổng quan Thống kê Sản xuất</h4>
                   <p className="text-[11px] text-slate-400">Trực quan hóa sản lượng và năng suất theo tháng</p>
                 </div>
-                <div className="flex-1 min-h-0">
-                  <ResponsiveContainer width="99%" height="100%">
+                <div className="flex-1 min-h-0 min-w-0">
+                  <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                     <ComposedChart data={displayMetrics} margin={{ top: 40, right: 10, left: -10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis dataKey="month" stroke="#64748b" fontSize={11} tickFormatter={(v) => `Tháng ${v}`} interval={0} />
@@ -428,8 +428,8 @@ export const DashboardTab = ({
                     <option value="yearly">Hàng Năm</option>
                   </select>
                 </div>
-                <div className="flex-1 min-h-0">
-                  <ResponsiveContainer width="99%" height="100%">
+                <div className="flex-1 min-h-0 min-w-0">
+                  <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                     <BarChart data={nsldComparisonData} margin={{ top: 40, right: 10, left: -10, bottom: 5 }}>
                     <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                     <XAxis dataKey="name" stroke="#64748b" fontSize={13} fontWeight="medium" />
@@ -577,7 +577,7 @@ export const DashboardTab = ({
                     </span>
                   </div>
                   <div className="h-[380px] w-full min-w-0">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={chartMonthlyScrap} margin={{ top: 40, right: 10, left: -10, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis dataKey="month" tickFormatter={(v) => `Tháng ${v}`} fontSize={11} stroke="#64748b" interval={0} />
@@ -606,7 +606,7 @@ export const DashboardTab = ({
                     </span>
                   </div>
                   <div className="h-[380px] w-full min-w-0">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <BarChart data={chartWeeklyScrap} margin={{ top: 40, right: 10, left: -10, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis dataKey="week" fontSize={11} stroke="#64748b" interval={0} />
@@ -628,7 +628,7 @@ export const DashboardTab = ({
                 <div className="bg-slate-900/30 p-5 rounded-xl border border-slate-800/60 min-w-0">
                   <h4 className="text-sm font-semibold text-white mb-2">Tỉ Lệ Lỗi Thao Tác DCLR Theo Tháng (%)</h4>
                   <div className="h-[320px] w-full min-w-0">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <LineChart data={displayMonthlyDclrError} margin={{ top: 40, right: 15, left: -10, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis dataKey="month" tickFormatter={(v) => `Tháng ${v}`} fontSize={11} stroke="#64748b" interval={0} />
@@ -645,7 +645,7 @@ export const DashboardTab = ({
                 <div className="bg-slate-900/30 p-5 rounded-xl border border-slate-800/60 min-w-0">
                   <h4 className="text-sm font-semibold text-white mb-2">Tỉ Lệ Lỗi Thao Tác DCLR Theo Tuần (%)</h4>
                   <div className="h-[320px] w-full min-w-0">
-                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0}>
+                    <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                       <LineChart data={chartWeeklyDclrError} margin={{ top: 40, right: 15, left: -10, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
                         <XAxis dataKey="week" fontSize={11} stroke="#64748b" interval={0} />
@@ -790,8 +790,8 @@ export const DashboardTab = ({
                   </div>
                 </div>
 
-                <div className="h-[500px]">
-                  <ResponsiveContainer width="99%" height="100%">
+                <div className="h-[500px] w-full min-w-0">
+                  <ResponsiveContainer width="99%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                     {chartTimeDimension === "monthly" ? (
                       <BarChart data={monthlyComparisonChartData} margin={{ top: 40, right: 30, left: 0, bottom: 5 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />

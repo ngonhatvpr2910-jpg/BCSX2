@@ -631,7 +631,10 @@ const [isScrolled, setIsScrolled] = useState(false);
     }, 3000);
   }, []);
 
-  // Vệ sinh dữ liệu một lần khi khởi động: Đảm bảo sử dụng đủ 15 khung giờ mẫu (6h - 21h30), loại bỏ triệt để trùng lặp
+  const sanitizedProductsSigRef = useRef<string>('');
+  const sanitizedLogsSigRef = useRef<string>('');
+
+  // Vệ sinh dữ liệu an toàn (tách side effect gọi mạng khỏi updater setState để tránh gọi lặp trong React StrictMode)
   useEffect(() => {
     setFormSlots((prev) => {
       const cleaned = deduplicateAndSortSlots(prev);
@@ -657,38 +660,46 @@ const [isScrolled, setIsScrolled] = useState(false);
       return changed ? next : prev;
     });
 
-    setProducts((prev) => {
-      const corruptedIds = prev.filter((p) => isCorruptedLogProduct(p)).map((p) => p.id).filter(Boolean);
-      let changed = corruptedIds.length > 0;
-      const validOnly = prev.filter((p) => !isCorruptedLogProduct(p));
-      const updated = validOnly.map((p) => {
+    // Vệ sinh danh mục sản phẩm (chỉ ghi lên Supabase khi thực sự có thay đổi mới)
+    const prodSig = products.map((p) => `${p.id}:${p.factor}`).join('|');
+    if (prodSig !== sanitizedProductsSigRef.current) {
+      const corruptedIds = products.filter((p) => isCorruptedLogProduct(p)).map((p) => p.id).filter(Boolean);
+      let prodChanged = corruptedIds.length > 0;
+      const validOnly = products.filter((p) => !isCorruptedLogProduct(p));
+      const updatedProds = validOnly.map((p) => {
         const isSHA76656 = String(p.name || "").includes("SHA76656") || String(p.code || "").includes("SHA76656") || p.id === "mln-11";
         if (isSHA76656 && p.factor !== 2.40) {
-          changed = true;
+          prodChanged = true;
           return { ...p, factor: 2.40 };
         }
         return p;
       });
-      const deduped = deduplicateProductDefinitions<ProductDefinition>(updated);
-      if (deduped.length !== prev.length) changed = true;
-      if (corruptedIds.length > 0) {
-        void storage.deleteProductsByIds(corruptedIds);
-      }
-      if (changed) {
+      const deduped = deduplicateProductDefinitions<ProductDefinition>(updatedProds);
+      if (deduped.length !== products.length) prodChanged = true;
+
+      if (prodChanged) {
         const nextList: ProductDefinition[] = deduped.length > 0 ? deduped : SUNHOUSE_PRODUCTS.map((p) => ({
           ...p,
           price: (p.price === null || Number.isNaN(Number(p.price))) ? (p.group === "MLN" ? 4500000 : 1800000) : Number(p.price),
         }));
-        storage.saveAllProducts(nextList);
-        return nextList;
+        sanitizedProductsSigRef.current = nextList.map((p) => `${p.id}:${p.factor}`).join('|');
+        setProducts(nextList);
+        if (corruptedIds.length > 0) {
+          void storage.deleteProductsByIds(corruptedIds);
+        }
+        void storage.saveAllProducts(nextList);
+      } else {
+        sanitizedProductsSigRef.current = prodSig;
       }
-      return prev;
-    });
+    }
 
     const catalogPool = [...products, ...SUNHOUSE_PRODUCTS];
-    setProductionLogs((prev) => {
-      let changed = false;
-      const sanitized = prev.map((log) => {
+    const logSig = `${products.length}:${productionLogs.length}`;
+    if (logSig !== sanitizedLogsSigRef.current && productionLogs.length > 0) {
+      sanitizedLogsSigRef.current = logSig;
+      let logsChanged = false;
+      const changedLogs: ProductionLog[] = [];
+      const sanitized = productionLogs.map((log) => {
         const matchedProd =
           products.find((p) => p.id === log.productId) ||
           products.find((p) => isSameProduct(p.id, log.productId, catalogPool));
@@ -705,8 +716,8 @@ const [isScrolled, setIsScrolled] = useState(false);
           factor !== log.equivalentFactor ||
           Object.keys(cleanHourly).length !== Object.keys(log.hourlyActuals || {}).length
         ) {
-          changed = true;
-          return {
+          logsChanged = true;
+          const fixedLog = {
             ...log,
             productId: targetProdId,
             equivalentFactor: factor,
@@ -714,16 +725,22 @@ const [isScrolled, setIsScrolled] = useState(false);
             actualUnits,
             equivalentProducts,
           };
+          changedLogs.push(fixedLog);
+          return fixedLog;
         }
         return log;
       });
-      if (changed) {
-        storage.saveAllProductionLogs(sanitized);
+      if (logsChanged) {
+        setProductionLogs(sanitized);
+        // Chỉ upsert các dòng thực sự thay đổi thay vì ghi lại toàn bộ lịch sử nhật ký ca
+        if (changedLogs.length <= 200) {
+          void storage.upsertProductionLogs(changedLogs);
+        } else {
+          void storage.saveAllProductionLogs(sanitized);
+        }
         setTimeout(() => syncHistoryRef.current?.(sanitized), 50);
-        return sanitized;
       }
-      return prev;
-    });
+    }
 
     setMonthlyPlan((prev) => {
       let changed = false;
@@ -2142,8 +2159,14 @@ const [isScrolled, setIsScrolled] = useState(false);
     }, 3500);
   }, [productionLogs, syncHistoricalMetricsWithLogs]);
 
-  // Hàm tải / làm mới dữ liệu từ Supabase Cloud
+  const isRefreshingCloudRef = useRef<boolean>(false);
+
+  // Hàm tải / làm mới dữ liệu từ Supabase Cloud (chia 2 đợt chống nghẽn kết nối và chống gọi trùng)
   const refreshFromCloud = useCallback(async (isDeepSync = false) => {
+    if (isRefreshingCloudRef.current && !isDeepSync) {
+      return;
+    }
+    isRefreshingCloudRef.current = true;
     try {
       if (isSupabaseConfigured) {
         if (isDeepSync) {
@@ -2173,27 +2196,33 @@ const [isScrolled, setIsScrolled] = useState(false);
         console.info('[Sync] Đã xóa cache cục bộ để bắt đầu làm mới toàn diện.');
       }
 
-      const results = await Promise.allSettled([
-        storage.getWorkers(),
-        storage.getAttendanceLogs(1000),
+      // Đợt 1: Tải các bảng cấu hình / kế hoạch / chỉ tiêu nhẹ trước để UI sẵn sàng nhanh
+      const wave1 = await Promise.allSettled([
         storage.getProducts(),
-        storage.getProductionLogs(1000),
         storage.getMonthlyPlan(),
         storage.getMonthlyTargets(),
         storage.getMonthlyMetrics(2025),
         storage.getMonthlyMetrics(2026),
+      ]);
+
+      // Đợt 2: Tải các bảng lớn (giữ nguyên tải KHÔNG GIỚI HẠN production_logs qua phân trang)
+      const wave2 = await Promise.allSettled([
+        storage.getWorkers(),
+        storage.getAttendanceLogs(1000),
+        storage.getProductionLogs(),
         storage.getAllDailyReports(),
       ]);
 
-      const loadedWorkers = results[0].status === 'fulfilled' ? results[0].value : null;
-      const loadedAttendance = results[1].status === 'fulfilled' ? results[1].value : null;
-      const loadedProducts = results[2].status === 'fulfilled' ? results[2].value : null;
-      const loadedLogs = results[3].status === 'fulfilled' ? results[3].value : null;
-      const loadedPlan = results[4].status === 'fulfilled' ? results[4].value : null;
-      const loadedTargets = results[5].status === 'fulfilled' ? results[5].value : null;
-      const loaded2025 = results[6].status === 'fulfilled' ? results[6].value : null;
-      const loaded2026 = results[7].status === 'fulfilled' ? results[7].value : null;
-      const allDaily = results[8].status === 'fulfilled' ? results[8].value : null;
+      const loadedProducts = wave1[0].status === 'fulfilled' ? wave1[0].value : null;
+      const loadedPlan = wave1[1].status === 'fulfilled' ? wave1[1].value : null;
+      const loadedTargets = wave1[2].status === 'fulfilled' ? wave1[2].value : null;
+      const loaded2025 = wave1[3].status === 'fulfilled' ? wave1[3].value : null;
+      const loaded2026 = wave1[4].status === 'fulfilled' ? wave1[4].value : null;
+
+      const loadedWorkers = wave2[0].status === 'fulfilled' ? wave2[0].value : null;
+      const loadedAttendance = wave2[1].status === 'fulfilled' ? wave2[1].value : null;
+      const loadedLogs = wave2[2].status === 'fulfilled' ? wave2[2].value : null;
+      const allDaily = wave2[3].status === 'fulfilled' ? wave2[3].value : null;
 
       // Cập nhật State & Local Cache đồng nhất
       if (loadedWorkers) setWorkers(loadedWorkers);
@@ -2298,6 +2327,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       setIsInitialLoading(false);
       setSyncStatus('local');
       setSyncMessage('Đang dùng bộ nhớ máy cục bộ');
+    } finally {
+      isRefreshingCloudRef.current = false;
     }
   }, [isSupabaseConfigured]);
 
@@ -2323,7 +2354,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     storage.cleanupAndOptimizeStorage();
 
     // Tải ngầm từ Cloud sau khi đã hiển thị tức thì giao diện từ localStorage cache (0ms delay)
-    setTimeout(() => {
+    const startupSyncTimer = setTimeout(() => {
       refreshFromCloud();
     }, 150);
 
@@ -2962,12 +2993,77 @@ const [isScrolled, setIsScrolled] = useState(false);
       },
 
       // (10) Lắng nghe broadcast đồng bộ tức thì các bảng khi có thay đổi từ máy/tab khác
-      // Cung cấp cơ chế Realtime đồng bộ kép: vừa nhận tức thì qua Supabase Broadcast vừa nhận qua Postgres CDC
+      // Đảm bảo dữ liệu đồng nhất 100% giữa các máy trạm với chi phí Egress thấp nhất (chỉ tải đúng dòng thay đổi)
       onTableSyncChange: async (table, extraPayload) => {
         try {
           if (extraPayload?.senderId === storage.CLIENT_SESSION_ID) return;
 
-          if (table === 'monthly_plan') {
+          if (table === 'production_logs') {
+            const action = extraPayload?.action;
+            const applyLogToStateAndForm = (incoming: ProductionLog) => {
+              if (!incoming?.id) return;
+              setProductionLogs((prev) => {
+                const exists = prev.some((l) => l.id === incoming.id);
+                if (exists) {
+                  return prev.map((l) => (l.id === incoming.id ? { ...l, ...incoming } : l));
+                }
+                return [incoming, ...prev];
+              });
+
+              if (incoming.date === formDateRef.current && incoming.hourlyActuals) {
+                const matchedProd = products.find(
+                  (p) => p.code === incoming.productId || (p.name && getProductModelCode(p.name) === incoming.productId) || p.id === incoming.productId
+                );
+                const targetProdId = matchedProd?.id || incoming.productId;
+                setFormModelItems((prevItems) => {
+                  const idx = prevItems.findIndex((it) => it.productId === targetProdId);
+                  if (idx === -1) return prevItems;
+                  return prevItems.map((it, i) => {
+                    if (i !== idx) return it;
+                    const nextHourly = { ...it.hourlyActuals };
+                    let changed = false;
+                    Object.entries(incoming.hourlyActuals || {}).forEach(([slotK, slotVal]) => {
+                      if (!isValidHourlySlot(slotK)) return;
+                      const cleanK = String(slotK).replace(/\s+/g, '').toUpperCase();
+                      const active = activeEditingCellRef.current;
+                      if (
+                        active &&
+                        (active.id === it.id || active.id === it.productId) &&
+                        active.slotName &&
+                        String(active.slotName).replace(/\s+/g, '').toUpperCase() === cleanK &&
+                        Date.now() - active.timestamp < 15000
+                      ) {
+                        return;
+                      }
+                      const numVal = Number(slotVal) || 0;
+                      if (nextHourly[slotK] !== numVal) {
+                        nextHourly[slotK] = numVal;
+                        changed = true;
+                      }
+                    });
+                    return changed ? { ...it, hourlyActuals: nextHourly } : it;
+                  });
+                });
+              }
+            };
+
+            if (action === 'delete' && extraPayload?.id) {
+              const delId = String(extraPayload.id);
+              setProductionLogs((prev) => prev.filter((l) => l.id !== delId));
+            } else if (action === 'delete_many' && Array.isArray(extraPayload?.ids)) {
+              const idSet = new Set(extraPayload.ids.map(String));
+              setProductionLogs((prev) => prev.filter((l) => !idSet.has(l.id)));
+            } else if ((action === 'upsert' || action === 'hourly_upsert') && extraPayload?.id) {
+              const freshLog = await storage.getProductionLogById(String(extraPayload.id));
+              if (freshLog) applyLogToStateAndForm(freshLog);
+            } else if (action === 'upsert_many' && Array.isArray(extraPayload?.ids) && extraPayload.ids.length > 0) {
+              const freshLogs = await storage.getProductionLogsByIds(extraPayload.ids.map(String));
+              freshLogs.forEach(applyLogToStateAndForm);
+            } else {
+              const freshLogs = await storage.getProductionLogs();
+              if (freshLogs && freshLogs.length > 0) setProductionLogs(freshLogs);
+            }
+          } else if (table === 'monthly_plan') {
             if (extraPayload?.data) {
               setMonthlyPlan(extraPayload.data);
             } else {
@@ -3062,8 +3158,13 @@ const [isScrolled, setIsScrolled] = useState(false);
             if (allDaily.weeklyDclr && allDaily.weeklyDclr.length > 0) setWeeklyDclrError(allDaily.weeklyDclr);
             if (allDaily.monthlyDclr && allDaily.monthlyDclr.length > 0) setMonthlyDclrError(allDaily.monthlyDclr);
           } else if (table === 'workers') {
-            const freshWorkers = await storage.getWorkers();
-            if (freshWorkers && freshWorkers.length > 0) setWorkers(freshWorkers);
+            if (extraPayload?.action === 'delete' && extraPayload?.id) {
+              const delId = String(extraPayload.id);
+              setWorkers((prev) => prev.filter((w) => w.id !== delId));
+            } else {
+              const freshWorkers = await storage.getWorkers();
+              if (freshWorkers && freshWorkers.length > 0) setWorkers(freshWorkers);
+            }
           } else if (table === 'products') {
             const freshProducts = await storage.getProducts();
             if (freshProducts && freshProducts.length > 0) setProducts(freshProducts);
@@ -3082,6 +3183,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     return () => {
+      clearTimeout(startupSyncTimer);
       unsubscribe();
     };
   }, [refreshFromCloud]);

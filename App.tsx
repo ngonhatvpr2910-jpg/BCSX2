@@ -1,19 +1,134 @@
 import { DigitalClock, deduplicateProductDefinitions, isSameProduct } from "./appUtils";
 
-import { SystemDataTab } from './SystemDataTab';
-import { AnalyticsTab } from './AnalyticsTab';
-import { HistoryDataTab } from './HistoryDataTab';
-import { WeeklyReportTab } from './WeeklyReportTab';
-import { ProductsTab } from './ProductsTab';
-import { MonthlyPlanTab } from './MonthlyPlanTab';
-import { LoggingTab } from './LoggingTab';
-import { PersonnelTab } from './PersonnelTab';
-import { ImeiTrackingTab } from './ImeiTrackingTab';
-import { DashboardTab } from './DashboardTab';
-import { AutoDailyTrackingTab } from './AutoDailyTrackingTab';
-import { ExecutiveReportTab } from './ExecutiveReportTab';
-import { DailyBriefingTab } from './DailyBriefingTab';
-import { useState } from 'react';
+import { Component, lazy, Suspense, useState, type ReactNode } from 'react';
+
+const CHUNK_RELOAD_KEY = 'sunhouse_chunk_reload_at';
+
+function isDynamicImportError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Loading chunk') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module')
+  );
+}
+
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>,
+  retries = 2
+) {
+  return lazy(async () => {
+    let lastError: unknown;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const mod = await factory();
+        try {
+          sessionStorage.removeItem(CHUNK_RELOAD_KEY);
+        } catch {
+          // ignore storage errors
+        }
+        return mod;
+      } catch (err) {
+        lastError = err;
+        if (attempt < retries) {
+          await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+        }
+      }
+    }
+
+    if (isDynamicImportError(lastError)) {
+      try {
+        const lastReload = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || 0);
+        if (!lastReload || Date.now() - lastReload > 15000) {
+          sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+          window.location.reload();
+          // Keep Suspense pending while browser reloads
+          return new Promise<{ default: T }>(() => {});
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+
+    throw lastError;
+  });
+}
+
+interface TabErrorBoundaryProps {
+  resetKey: string;
+  children: ReactNode;
+}
+
+interface TabErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class TabErrorBoundary extends Component<TabErrorBoundaryProps, TabErrorBoundaryState> {
+  declare props: TabErrorBoundaryProps;
+  declare setState: (next: Partial<TabErrorBoundaryState>) => void;
+  state: TabErrorBoundaryState = { hasError: false, errorMessage: '' };
+
+  static getDerivedStateFromError(error: Error): TabErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error?.message || 'Lỗi tải giao diện tab.',
+    };
+  }
+
+  componentDidUpdate(prevProps: TabErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="my-10 mx-auto max-w-lg rounded-xl border border-rose-500/40 bg-slate-900/90 p-6 text-center space-y-4 shadow-xl">
+          <div className="text-sm font-bold text-rose-400 uppercase tracking-wide">
+            Không thể tải giao diện tab
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed break-words">
+            {this.state.errorMessage}
+          </p>
+          <div className="flex items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              className="px-4 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-semibold cursor-pointer transition"
+            >
+              Thử lại
+            </button>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer transition"
+            >
+              Tải lại trang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+const SystemDataTab = lazyWithRetry(() => import('./SystemDataTab').then((m) => ({ default: m.SystemDataTab })));
+const AnalyticsTab = lazyWithRetry(() => import('./AnalyticsTab').then((m) => ({ default: m.AnalyticsTab })));
+const HistoryDataTab = lazyWithRetry(() => import('./HistoryDataTab').then((m) => ({ default: m.HistoryDataTab })));
+const WeeklyReportTab = lazyWithRetry(() => import('./WeeklyReportTab').then((m) => ({ default: m.WeeklyReportTab })));
+const ProductsTab = lazyWithRetry(() => import('./ProductsTab').then((m) => ({ default: m.ProductsTab })));
+const MonthlyPlanTab = lazyWithRetry(() => import('./MonthlyPlanTab').then((m) => ({ default: m.MonthlyPlanTab })));
+const LoggingTab = lazyWithRetry(() => import('./LoggingTab').then((m) => ({ default: m.LoggingTab })));
+const PersonnelTab = lazyWithRetry(() => import('./PersonnelTab').then((m) => ({ default: m.PersonnelTab })));
+const ImeiTrackingTab = lazyWithRetry(() => import('./ImeiTrackingTab').then((m) => ({ default: m.ImeiTrackingTab })));
+const DashboardTab = lazyWithRetry(() => import('./DashboardTab').then((m) => ({ default: m.DashboardTab })));
+const AutoDailyTrackingTab = lazyWithRetry(() => import('./AutoDailyTrackingTab').then((m) => ({ default: m.AutoDailyTrackingTab })));
+const ExecutiveReportTab = lazyWithRetry(() => import('./ExecutiveReportTab').then((m) => ({ default: m.ExecutiveReportTab })));
+const DailyBriefingTab = lazyWithRetry(() => import('./DailyBriefingTab').then((m) => ({ default: m.DailyBriefingTab })));
 
 
 /**
@@ -22,21 +137,6 @@ import { useState } from 'react';
  */
 
 import React, { useEffect, useMemo, useRef } from "react";
-import {
-  LineChart,
-  Line,
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-  ResponsiveContainer,
-  ComposedChart,
-  ReferenceLine,
-  LabelList,
-} from "recharts";
 import {
   TrendingUp,
   Users,
@@ -77,7 +177,6 @@ import {
   ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw, Cloud, CloudOff,
   Menu, PanelLeftClose, PanelLeftOpen, Presentation,
 } from "lucide-react";
-import * as XLSX from "xlsx";
 import { motion, AnimatePresence } from "motion/react";
 import {
   MonthlyMetric,
@@ -817,6 +916,8 @@ export default function App() {
 
         {/* MAIN CONTENT SPACE */}
         <main className="flex-1 w-full max-w-[1800px] mx-auto px-4 py-5">
+          <TabErrorBoundary resetKey={activeTab}>
+          <Suspense fallback={<div className="py-16 text-center text-xs font-mono text-slate-400">Đang tải giao diện...</div>}>
 
           {/* ACTIVE TAB: DASHBOARD */}
           {activeTab === "dashboard" && (
@@ -1243,6 +1344,8 @@ export default function App() {
             />
           )}
 
+          </Suspense>
+          </TabErrorBoundary>
       </main>
 
       {/* MODAL LỰA CHỌN XÓA KHSX THÁNG (2 PHƯƠNG ÁN) */}
