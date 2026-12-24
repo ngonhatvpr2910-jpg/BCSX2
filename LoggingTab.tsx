@@ -1,16 +1,527 @@
-import { YAXIS_DOMAIN, getProductModelCode, getWeeksInMonth, getYearWeeks, getStandardYearWeeks, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
-import * as XLSX from "xlsx";
+import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
+  Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ComposedChart, ReferenceLine, LabelList
 } from 'recharts';
 import {
-  TrendingUp, Users, Award, Calendar, Layers, ChevronRight, Database, PlusCircle, Clock, Sparkles, Info, CheckCircle, RotateCcw, Sliders, Flame, Droplet, FileText, FileCheck, Building, ArrowRight, Calculator, FileSpreadsheet, Trash2, Edit, Pencil, X, Upload, Download, Check, AlertCircle, Zap, DollarSign, Activity, Lock, Unlock, History, ScanBarcode, Barcode, List, Search, Filter, Eye, RefreshCw
+  Database, PlusCircle, Clock, Sparkles, ArrowRight, Trash2, Edit, X, AlertCircle, Activity, Search, RefreshCw, ChevronLeft, ChevronRight, ScanBarcode
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-// Types might be needed, let's just use any for now or import from types
-import { ProductGroup, MonthlyMetric } from './types';
+
+const HOURLY_REPORT_SLOTS = [
+  "8h-9h", "9h-10h", "10h-11h", "11h-12h",
+  "13h-14h", "14h-15h", "15h-16h", "16h-17h",
+  "17h-18h", "18h-19h", "19h-20h"
+] as const;
+
+const PaginationBar = React.memo(({
+  page,
+  totalItems,
+  pageSize,
+  onPageChange,
+  onPageSizeChange,
+  unitLabel,
+  pageSizeOptions = [25, 50, 100, 200]
+}: {
+  page: number;
+  totalItems: number;
+  pageSize: number;
+  onPageChange: (p: number) => void;
+  onPageSizeChange: (s: number) => void;
+  unitLabel: string;
+  pageSizeOptions?: number[];
+}) => {
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const startIdx = totalItems === 0 ? 0 : (safePage - 1) * pageSize + 1;
+  const endIdx = Math.min(totalItems, safePage * pageSize);
+
+  return (
+    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3 py-2 bg-slate-900/50 border border-slate-800 rounded-lg text-[11px] font-mono text-slate-400">
+      <div className="flex items-center gap-2 flex-wrap">
+        <span>
+          Hiển thị <strong className="text-white">{startIdx}–{endIdx}</strong> / <strong className="text-sky-400">{totalItems.toLocaleString()}</strong> {unitLabel}
+        </span>
+        <span className="text-slate-600">|</span>
+        <label className="flex items-center gap-1.5">
+          <span>Mỗi trang:</span>
+          <select
+            value={pageSize}
+            onChange={(e) => onPageSizeChange(Number(e.target.value) || pageSizeOptions[0])}
+            className="bg-slate-950 border border-slate-700 rounded px-1.5 py-0.5 text-white focus:outline-none focus:border-rose-500 cursor-pointer"
+          >
+            {pageSizeOptions.map((opt) => (
+              <option key={opt} value={opt}>{opt}</option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <div className="flex items-center gap-1.5 self-end sm:self-auto">
+        <button
+          type="button"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(1)}
+          className="px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          title="Trang đầu"
+        >
+          «
+        </button>
+        <button
+          type="button"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+          className="px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-0.5"
+          title="Trang trước"
+        >
+          <ChevronLeft className="w-3.5 h-3.5" /> Trước
+        </button>
+        <span className="px-2 text-slate-300">
+          Trang <strong className="text-white">{safePage}</strong> / {totalPages}
+        </span>
+        <button
+          type="button"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+          className="px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer flex items-center gap-0.5"
+          title="Trang sau"
+        >
+          Sau <ChevronRight className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(totalPages)}
+          className="px-2 py-1 rounded border border-slate-700 bg-slate-950 text-slate-300 hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+          title="Trang cuối"
+        >
+          »
+        </button>
+      </div>
+    </div>
+  );
+});
+
+const LoggingFormModelRow = React.memo(({
+  item,
+  idx,
+  prodDef,
+  delayedWeekly,
+  netPastBalance,
+  formSlots,
+  availableProductsList,
+  chosenProductIds,
+  isOnlyRow,
+  onUpdateItem,
+  onUpdateItemHourly,
+  onCommitItemHourly,
+  onCommitItemDailyPlan,
+  onRemoveItem,
+}: {
+  item: any;
+  idx: number;
+  prodDef: any;
+  delayedWeekly: number;
+  netPastBalance: number;
+  formSlots: string[];
+  availableProductsList: any[];
+  chosenProductIds: Set<string>;
+  isOnlyRow: boolean;
+  onUpdateItem: (id: string, updates: any) => void;
+  onUpdateItemHourly: (id: string, slot: string, qty: number) => void;
+  onCommitItemHourly: (id: string, slot: string, qty?: number) => void;
+  onCommitItemDailyPlan: (id: string, val: number) => void;
+  onRemoveItem: (id: string) => void;
+}) => {
+  const modelActual = useMemo(() => {
+    return formSlots.length > 0
+      ? formSlots.reduce((sum: number, slot: string) => sum + getModelSlotActual(item.hourlyActuals, slot), 0)
+      : calculateModelTotalActual(item.hourlyActuals);
+  }, [formSlots, item.hourlyActuals]);
+
+  const dailyTarget = item.dailyPlan || 0;
+  const effectivePlanBeforeToday = netPastBalance + dailyTarget;
+  const hasPlanOrDelay = (effectivePlanBeforeToday > 0) || (delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0);
+  const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
+
+  return (
+    <tr className="hover:bg-slate-900/50 transition">
+      {/* 1. Model */}
+      <td className="py-0.5 px-1 sticky left-0 bg-slate-950/95 z-10 text-left border-r border-slate-800 min-w-[130px] w-[130px] shadow-sm">
+        <div className="flex gap-1 items-center w-full">
+          <span className="text-slate-500 font-bold ml-1 shrink-0 select-none whitespace-nowrap">{idx + 1}.</span>
+          <select
+            value={item.productId}
+            onChange={(e) => onUpdateItem(item.id, { productId: e.target.value })}
+            className="w-full bg-transparent border-0 text-white font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono"
+          >
+            {availableProductsList.map((prod: any) => {
+              const isChosenElsewhere = item.productId !== prod.id && chosenProductIds.has(prod.id);
+              return (
+                <option
+                  key={prod.id}
+                  value={prod.id}
+                  disabled={isChosenElsewhere}
+                  className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
+                >
+                  {getProductModelCode(prod.name)} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      </td>
+
+      {/* 2. Số lượng trễ KH (Green cell in Excel) */}
+      <td className="p-0 border-r border-slate-800 bg-[#008000] col-delayed-green text-white font-bold text-center min-w-[58px] w-[58px]">
+        <input
+          type="number"
+          min={0}
+          value={delayedWeekly > 0 ? delayedWeekly : ""}
+          placeholder="-"
+          onChange={(e) => {
+            const raw = e.target.value;
+            const parsedVal = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
+            onUpdateItem(item.id, { delayedWeeklyQty: parsedVal });
+          }}
+          className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-emerald-900 focus:outline-none font-bold text-white placeholder-emerald-200/60 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          title="Số lượng trễ kế hoạch: Cộng dồn kế hoạch chưa hoàn thành trong tháng từ ngày 1 đến hết ngày hôm trước"
+        />
+      </td>
+
+      {/* 3. Khsx Ngày */}
+      <td className="p-0 border-r border-slate-800 min-w-[56px] w-[56px]">
+        <input
+          type="number"
+          min={0}
+          value={item.dailyPlan !== undefined && item.dailyPlan !== null && !Number.isNaN(item.dailyPlan) && item.dailyPlan !== 0 ? item.dailyPlan : ""}
+          onChange={(e) => {
+            const raw = e.target.value;
+            onUpdateItem(item.id, { dailyPlan: raw === "" ? 0 : parseInt(raw, 10) || 0 });
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              (e.target as HTMLInputElement).blur();
+              const raw = (e.target as HTMLInputElement).value;
+              onCommitItemDailyPlan(item.id, raw === "" ? 0 : parseInt(raw, 10) || 0);
+            }
+          }}
+          onBlur={(e) => {
+            const raw = e.target.value;
+            onCommitItemDailyPlan(item.id, raw === "" ? 0 : parseInt(raw, 10) || 0);
+          }}
+          className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-slate-900 focus:outline-none font-bold text-amber-400 placeholder-slate-700 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+          placeholder="-"
+          title="KHSX Ngày (nhấn ENTER để lưu)"
+        />
+      </td>
+
+      {/* 4. Thực Hiện */}
+      <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-white min-w-[50px] w-[50px] text-[11.5px]" title="Thực hiện = Tổng sản lượng các khung giờ">
+        {modelActual > 0 ? modelActual : "-"}
+      </td>
+
+      {/* 5. Còn Lại */}
+      <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title="Còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
+        {hasPlanOrDelay ? remaining : "-"}
+      </td>
+
+      {/* 6. HSQĐ */}
+      <td className="py-0.5 px-0.5 border-r border-slate-800 text-cyan-500 font-bold min-w-[44px] w-[44px] text-center text-[11px]">
+        {prodDef.factor ? prodDef.factor.toFixed(2) : "1.00"}
+      </td>
+
+      {/* 7. Sản lượng theo múi giờ */}
+      {formSlots.map((slot) => {
+        const slotVal = getModelSlotActual(item.hourlyActuals, slot);
+        return (
+          <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
+            <input
+              type="number"
+              min={0}
+              value={slotVal > 0 ? slotVal : ""}
+              onChange={(e) => {
+                const raw = e.target.value;
+                onUpdateItemHourly(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  (e.target as HTMLInputElement).blur();
+                  const raw = (e.target as HTMLInputElement).value;
+                  onCommitItemHourly(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
+                }
+              }}
+              onBlur={(e) => {
+                const raw = e.target.value;
+                onCommitItemHourly(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
+              }}
+              className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-slate-900 focus:outline-none font-bold text-white placeholder-slate-700 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+              placeholder="-"
+              title={`Sản lượng khung giờ ${slot}`}
+            />
+          </td>
+        );
+      })}
+
+      {/* 8. Tổng sản lượng */}
+      <td className="py-0.5 px-0.5 font-bold text-emerald-400 border-r border-slate-800 bg-slate-900/30 min-w-[62px] w-[62px] text-center text-[11.5px]" title="Tổng sản lượng = Sum(Khung giờ)">
+        {modelActual > 0 ? modelActual : "-"}
+      </td>
+
+      {/* 9. Xóa */}
+      <td className="py-0.5 px-0.5 text-center w-7 min-w-[28px]">
+        <button
+          type="button"
+          onClick={() => onRemoveItem(item.id || item.productId)}
+          className="text-rose-500 hover:text-rose-400 hover:bg-rose-950/50 p-0.5 rounded transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+          disabled={isOnlyRow}
+          title={isOnlyRow ? "Cần giữ ít nhất 1 model trong bảng" : "Xóa model này khỏi bảng"}
+        >
+          <Trash2 className="w-3.5 h-3.5 mx-auto" />
+        </button>
+      </td>
+    </tr>
+  );
+});
+
+const WorkerInputRow = React.memo(({
+  label,
+  textClass,
+  workersMap,
+  totalCount,
+  formSlots,
+  onUpdateSlot,
+  onCommit,
+}: {
+  label: string;
+  textClass: string;
+  workersMap: Record<string, number>;
+  totalCount: number;
+  formSlots: string[];
+  onUpdateSlot: (slot: string, value: number) => void;
+  onCommit: () => void;
+}) => (
+  <tr className="bg-slate-900/40">
+    <td className={`py-0.5 px-1.5 text-left ${textClass} font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm`}>
+      {label}
+    </td>
+    <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
+    {formSlots.map((slot) => (
+      <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
+        <input
+          type="number"
+          min={0}
+          step="0.01"
+          value={workersMap[slot] !== undefined && !Number.isNaN(workersMap[slot]) && workersMap[slot] !== 0 ? workersMap[slot] : ""}
+          placeholder="0"
+          onChange={(e) => {
+            const raw = e.target.value;
+            onUpdateSlot(slot, raw === "" ? 0 : parseFloat(raw) || 0);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              (e.target as HTMLInputElement).blur();
+              onCommit();
+            }
+          }}
+          onBlur={onCommit}
+          className={`w-full h-full min-h-[24px] bg-transparent text-center ${textClass} font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none`}
+        />
+      </td>
+    ))}
+    <td className={`border-r border-slate-800 ${textClass} font-bold text-center min-w-[62px] w-[62px] text-[11px]`}>{totalCount || 0}</td>
+    <td className="w-7 min-w-[28px]"></td>
+  </tr>
+));
+
+const LogRecordRow = React.memo(({
+  log,
+  monthTarget,
+  onEdit,
+  onDelete,
+}: {
+  log: any;
+  monthTarget: number;
+  onEdit: (date: string, shift: string) => void;
+  onDelete: (id: string) => void;
+}) => {
+  const { slotBadges, totalUnits } = useMemo(() => {
+    const cleanHourly = log.hourlyActuals ? canonicalizeHourlyActuals(log.hourlyActuals) : null;
+    const sortedSlots = cleanHourly ? deduplicateAndSortSlots(Object.keys(cleanHourly)) : [];
+    const badges: Array<{ slot: string; val: number }> = [];
+    if (cleanHourly) {
+      for (const slot of sortedSlots) {
+        const val = cleanHourly[slot];
+        if (val !== undefined && val !== null && val > 0) {
+          badges.push({ slot, val });
+        }
+      }
+    }
+    const units = calculateModelTotalActual(log.hourlyActuals) || log.actualUnits || 0;
+    return { slotBadges: badges, totalUnits: units };
+  }, [log.hourlyActuals, log.actualUnits]);
+
+  const eqUnits = Math.round(totalUnits * (log.equivalentFactor || 1));
+
+  return (
+    <tr className="hover:bg-slate-900 transition text-slate-300">
+      <td className="py-3 px-3">
+        <div className="font-medium text-white">{log.date}</div>
+        <div className="text-[10px] text-slate-500 font-mono">{log.shift}</div>
+      </td>
+      <td className="py-3 px-3">
+        <span className="font-semibold text-slate-200 block">{log.lineName}</span>
+        <span className="text-[10px] text-slate-500 block">SUNHOUSE Binh Duong</span>
+      </td>
+      <td className="py-3 px-3">
+        <span className="font-medium text-slate-400 block text-[11px]">{log.productName}</span>
+        {slotBadges.length > 0 && (
+          <div className="flex flex-wrap gap-1 mt-1 max-w-[280px]">
+            {slotBadges.map(({ slot, val }) => (
+              <span
+                key={slot}
+                className="text-[9px] bg-slate-950 px-1.5 py-0.2 rounded border border-slate-800 text-slate-400 font-mono"
+                title={`Khung giờ ${slot}: ${val}`}
+              >
+                {slot}: <span className="text-sky-400 font-extrabold">{val}</span>
+              </span>
+            ))}
+          </div>
+        )}
+      </td>
+      <td className="py-3 px-3 text-right font-mono font-medium text-white">{totalUnits}</td>
+      <td className="py-3 px-3 text-right font-mono text-cyan-500 font-bold">x{log.equivalentFactor || 0}</td>
+      <td className="py-3 px-3 text-right font-mono font-bold text-white">{eqUnits}</td>
+      <td className="py-3 px-3 text-right font-mono">{log.workersCount || 0}</td>
+      <td className="py-3 px-3 text-center">
+        <span className={`inline-block font-mono font-bold px-1.5 py-0.2 rounded text-[10px] ${
+          Number(log.laborProductivityPercent) >= monthTarget
+            ? "bg-emerald-950 text-emerald-400 border border-emerald-800"
+            : "bg-amber-950 text-amber-400 border border-amber-800"
+        }`}>
+          {(Number(log.laborProductivityPercent) || 0).toFixed(1)}%
+        </span>
+      </td>
+      <td className="py-3 px-3 text-center">
+        <div className="flex items-center justify-center gap-1">
+          <button
+            onClick={() => onEdit(log.date, log.shift)}
+            className="p-1 text-slate-400 hover:text-cyan-500 rounded hover:bg-sky-950 bg-transparent border border-transparent transition cursor-pointer"
+            title="Chỉnh sửa nhật ký này"
+          >
+            <Edit className="w-4 h-4 inline-block" />
+          </button>
+          <button
+            onClick={() => onDelete(log.id)}
+            className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-950 bg-transparent border border-transparent transition cursor-pointer"
+            title="Xóa dòng nhật ký"
+          >
+            <Trash2 className="w-4 h-4 inline-block" />
+          </button>
+        </div>
+      </td>
+    </tr>
+  );
+});
+
+const HourlyMatrixRow = React.memo(({
+  log,
+  monthTarget,
+}: {
+  log: any;
+  monthTarget: number;
+}) => {
+  const { slotValues, totalUnits } = useMemo(() => {
+    const vals = HOURLY_REPORT_SLOTS.map((slot) => getModelSlotActual(log.hourlyActuals, slot));
+    const units = calculateModelTotalActual(log.hourlyActuals) || log.actualUnits || 0;
+    return { slotValues: vals, totalUnits: units };
+  }, [log.hourlyActuals, log.actualUnits]);
+
+  const prodPct = Number(log.laborProductivityPercent) || 0;
+
+  return (
+    <tr className="hover:bg-slate-900 transition text-slate-300">
+      <td className="py-2.5 px-3">
+        <div className="text-white font-medium font-sans text-[11.5px] whitespace-normal break-words max-w-[250px]" title={log.productName}>
+          {log.productName}
+        </div>
+        <div className="text-[9px] text-slate-500 font-mono">
+          {log.date} | {log.lineName} | {log.shift.split(" ")[0]}
+        </div>
+      </td>
+      {slotValues.map((v, i) => (
+        <td key={HOURLY_REPORT_SLOTS[i]} className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
+          {v > 0 ? v : <span className="text-slate-700 font-normal text-[10px]">-</span>}
+        </td>
+      ))}
+      <td className="py-2.5 px-2 text-right font-bold text-white text-[11px]">{totalUnits}</td>
+      <td className="py-2.5 px-2.5 text-center">
+        <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
+          prodPct >= monthTarget
+            ? "bg-emerald-950/60 text-emerald-400 border-emerald-900/50"
+            : "bg-amber-950/60 text-amber-400 border-amber-900/50"
+        }`}>
+          {prodPct.toFixed(0)}%
+        </span>
+      </td>
+    </tr>
+  );
+});
+
+const DailySummaryRow = React.memo(({
+  summary,
+  monthTarget,
+}: {
+  summary: any;
+  monthTarget: number;
+}) => (
+  <tr className="hover:bg-slate-900 transition text-slate-300">
+    <td className="py-3.5 px-3">
+      <span className="font-bold text-white block text-[12px]">{summary.date}</span>
+      <span className="text-[10px] text-rose-400 font-mono font-bold block mt-0.5">
+        {summary.recordsCount} bản ghi n.ký
+      </span>
+    </td>
+    <td className="py-3.5 px-3 font-mono text-[11px]">
+      <div className="text-slate-200">{summary.shiftCount} ca sản xuất</div>
+      <div className="text-[10px] text-slate-500 mt-0.5">{summary.recordsCount} models</div>
+    </td>
+    <td className="py-3.5 px-3 text-[11px] font-sans text-slate-300">
+      <div className="flex flex-col gap-0.5">
+        {summary.uniqueLines.map((l: string) => (
+          <span key={l} className="text-slate-300 font-semibold">• {l}</span>
+        ))}
+      </div>
+    </td>
+    <td className="py-3.5 px-3">
+      <div className="flex flex-wrap gap-1 max-w-[190px]">
+        {summary.uniqueProducts.map((p: string) => (
+          <span key={p} className="text-[9px] bg-slate-900 text-slate-400 border border-slate-800 px-1.5 py-0.2 rounded whitespace-normal break-words max-w-[250px]" title={p}>
+            {p}
+          </span>
+        ))}
+      </div>
+    </td>
+    <td className="py-3.5 px-3 text-right font-mono text-white text-[11.5px] font-bold">
+      {summary.totalActual || 0} <span className="text-[10px] text-slate-500 font-normal">Cái</span>
+    </td>
+    <td className="py-3.5 px-3 text-right font-mono text-sky-400 font-extrabold text-[12px]">
+      {summary.totalEquivalent || 0} <span className="font-normal text-[9px] text-slate-500">SP</span>
+    </td>
+    <td className="py-3.5 px-3 text-right font-mono text-indigo-400 text-[11.5px] font-bold">
+      {summary.totalWorkers || 0} <span className="text-[10px] text-slate-500 font-normal font-sans">công</span>
+    </td>
+    <td className="py-3.5 px-3 text-center">
+      <span className={`inline-block font-mono font-extrabold px-2.5 py-0.5 rounded text-[11px] border ${
+        Number(summary.avgProductivity) >= monthTarget
+          ? "bg-emerald-950/80 text-emerald-400 border-emerald-900/50"
+          : "bg-amber-950/80 text-amber-400 border-amber-900/50"
+      }`}>
+        {(Number(summary.avgProductivity) || 0).toFixed(1)}%
+      </span>
+    </td>
+  </tr>
+));
 
 export const LoggingTab = ({
   syncAttendanceToForm,
@@ -101,6 +612,128 @@ export const LoggingTab = ({
   const [isAddModelModalOpen, setIsAddModelModalOpen] = useState(false);
   const [modelSearchQuery, setModelSearchQuery] = useState("");
   const [modelModalDivision, setModelModalDivision] = useState<string>("ALL");
+  const [showFormHourlyChart, setShowFormHourlyChart] = useState(false);
+
+  // Pagination state (keeps production_logs unlimited while bounding DOM rows)
+  const [recordsPage, setRecordsPage] = useState(1);
+  const [recordsPageSize, setRecordsPageSize] = useState(50);
+  const [hourlyPage, setHourlyPage] = useState(1);
+  const [hourlyPageSize, setHourlyPageSize] = useState(50);
+  const [dailyPage, setDailyPage] = useState(1);
+  const [dailyPageSize, setDailyPageSize] = useState(30);
+
+  // Keep latest handlers in a ref so memoized row components never rerender due to unstable callback identity
+  const handlersRef = useRef({
+    handleUpdateItem,
+    handleUpdateItemHourly,
+    handleCommitItemHourly,
+    handleCommitItemDailyPlan,
+    handleRemoveItem,
+    handleUpdateOfficialWorkerRO,
+    handleUpdateSeasonalWorkerRO,
+    handleUpdateOfficialWorkerRMA,
+    handleUpdateSeasonalWorkerRMA,
+    handleUpdateOfficialWorkerBG,
+    handleUpdateSeasonalWorkerBG,
+    handleCommitWorkerDraft,
+    handleEditLog,
+    handleDeleteLog,
+  });
+  handlersRef.current = {
+    handleUpdateItem,
+    handleUpdateItemHourly,
+    handleCommitItemHourly,
+    handleCommitItemDailyPlan,
+    handleRemoveItem,
+    handleUpdateOfficialWorkerRO,
+    handleUpdateSeasonalWorkerRO,
+    handleUpdateOfficialWorkerRMA,
+    handleUpdateSeasonalWorkerRMA,
+    handleUpdateOfficialWorkerBG,
+    handleUpdateSeasonalWorkerBG,
+    handleCommitWorkerDraft,
+    handleEditLog,
+    handleDeleteLog,
+  };
+
+  const stableUpdateItem = useCallback((id: string, updates: any) => handlersRef.current.handleUpdateItem?.(id, updates), []);
+  const stableUpdateItemHourly = useCallback((id: string, slot: string, qty: number) => handlersRef.current.handleUpdateItemHourly?.(id, slot, qty), []);
+  const stableCommitItemHourly = useCallback((id: string, slot: string, qty?: number) => handlersRef.current.handleCommitItemHourly?.(id, slot, qty), []);
+  const stableCommitItemDailyPlan = useCallback((id: string, val: number) => handlersRef.current.handleCommitItemDailyPlan?.(id, val), []);
+  const stableRemoveItem = useCallback((id: string) => handlersRef.current.handleRemoveItem?.(id), []);
+  const stableUpdateOfficialRO = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateOfficialWorkerRO?.(slot, v), []);
+  const stableUpdateSeasonalRO = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateSeasonalWorkerRO?.(slot, v), []);
+  const stableUpdateOfficialRMA = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateOfficialWorkerRMA?.(slot, v), []);
+  const stableUpdateSeasonalRMA = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateSeasonalWorkerRMA?.(slot, v), []);
+  const stableUpdateOfficialBG = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateOfficialWorkerBG?.(slot, v), []);
+  const stableUpdateSeasonalBG = useCallback((slot: string, v: number) => handlersRef.current.handleUpdateSeasonalWorkerBG?.(slot, v), []);
+  const stableCommitWorkerDraft = useCallback(() => handlersRef.current.handleCommitWorkerDraft?.(), []);
+  const stableEditLog = useCallback((date: string, shift: string) => handlersRef.current.handleEditLog?.(date, shift), []);
+  const stableDeleteLog = useCallback((id: string) => handlersRef.current.handleDeleteLog?.(id), []);
+
+  // Reset table pagination when filters change
+  useEffect(() => {
+    setRecordsPage(1);
+    setHourlyPage(1);
+    setDailyPage(1);
+  }, [recordsFilterDate, filterDivision]);
+
+  // Pre-indexed O(1) product lookup (eliminates repeated [...products, ...SUNHOUSE_PRODUCTS] allocations per cell)
+  const productLookup = useMemo(() => {
+    const safeProducts = products || [];
+    const pool = [...safeProducts, ...SUNHOUSE_PRODUCTS];
+    const byId = new Map<string, any>();
+    const byCanonical = new Map<string, any>();
+    const byIdFallback = new Map<string, any>();
+    const byCanonicalFallback = new Map<string, any>();
+
+    for (const p of safeProducts) {
+      if (!p?.id) continue;
+      byId.set(p.id, p);
+      const ck = getCanonicalProductKey(p.id, pool);
+      if (ck && !byCanonical.has(ck)) byCanonical.set(ck, p);
+    }
+    for (const p of SUNHOUSE_PRODUCTS) {
+      if (!p?.id) continue;
+      byIdFallback.set(p.id, p);
+      const ck = getCanonicalProductKey(p.id, pool);
+      if (ck && !byCanonicalFallback.has(ck)) byCanonicalFallback.set(ck, p);
+    }
+
+    const resolveMeta = (productId: string) => {
+      const ck = getCanonicalProductKey(productId, pool);
+      const prod =
+        byId.get(productId) ||
+        (ck ? byCanonical.get(ck) : undefined) ||
+        byIdFallback.get(productId) ||
+        (ck ? byCanonicalFallback.get(ck) : undefined) ||
+        safeProducts[0] ||
+        null;
+      const inProductsOnly =
+        byId.get(productId) ||
+        (ck ? byCanonical.get(ck) : undefined) ||
+        null;
+      const isRMA = !!prod && (
+        prod.group === "RMA" ||
+        (prod.group === "MLN" && (
+          String(prod.name || "").toLowerCase().includes("rma") ||
+          String(prod.code || "").toLowerCase().includes("rma") ||
+          String(prod.id || "").toLowerCase().includes("rma")
+        ))
+      );
+      return { prod, inProductsOnly, isRMA, factor: Number(prod?.factor) || 1 };
+    };
+
+    const metaCache = new Map<string, ReturnType<typeof resolveMeta>>();
+    return (productId: string) => {
+      let cached = metaCache.get(productId);
+      if (!cached) {
+        cached = resolveMeta(productId);
+        metaCache.set(productId, cached);
+      }
+      return cached;
+    };
+  }, [products]);
 
   const activeFormModelItems = useMemo(() => {
     return deduplicateFormModelItems(formModelItems || [], products || []);
@@ -108,23 +741,159 @@ export const LoggingTab = ({
 
   const availableProductsList = useMemo(() => {
     const available = (products || []).filter((prod: any) => filterDivision === "ALL" || prod.group === filterDivision);
-    return [...available].sort((a: any, b: any) => 
+    return [...available].sort((a: any, b: any) =>
       getProductModelCode(a.name).localeCompare(getProductModelCode(b.name))
     );
   }, [products, filterDivision]);
 
+  const chosenProductIdsKey = useMemo(
+    () => (activeFormModelItems || []).map((it: any) => it.productId).join("|"),
+    [activeFormModelItems]
+  );
+
+  const chosenProductIds = useMemo(() => {
+    return new Set(chosenProductIdsKey ? chosenProductIdsKey.split("|") : []);
+  }, [chosenProductIdsKey]);
+
   const chosenProductCanonicalKeys = useMemo(() => {
     const s = new Set<string>();
-    (activeFormModelItems || []).forEach((it: any) => {
-      const k = getCanonicalProductKey(it.productId, products);
+    (chosenProductIdsKey ? chosenProductIdsKey.split("|") : []).forEach((pid) => {
+      const k = getCanonicalProductKey(pid, products);
       if (k) s.add(k);
     });
     return s;
-  }, [activeFormModelItems, products]);
+  }, [chosenProductIdsKey, products]);
 
-  const chosenProductIds = useMemo(() => {
-    return new Set((activeFormModelItems || []).map((it: any) => it.productId));
-  }, [activeFormModelItems]);
+  // Filtered editable rows + precomputed metadata so row components stay memoized
+  const visibleFormRows = useMemo(() => {
+    const rows: Array<{
+      item: any;
+      prodDef: any;
+      delayedWeekly: number;
+      netPastBalance: number;
+    }> = [];
+    for (const item of activeFormModelItems) {
+      const { prod, inProductsOnly } = productLookup(item.productId);
+      if (filterDivision !== "ALL" && inProductsOnly && inProductsOnly.group !== filterDivision) continue;
+      if (!prod) continue;
+      const hasOverride = item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null;
+      const delayedWeekly = Math.max(
+        0,
+        hasOverride
+          ? Number(item.delayedWeeklyQty) || 0
+          : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate) || 0) : 0)
+      );
+      const netPastBalance = hasOverride
+        ? Number(item.delayedWeeklyQty) || 0
+        : (getPrevDayNetBalance ? (getPrevDayNetBalance(item.productId, formDate) || 0) : 0);
+      rows.push({ item, prodDef: prod, delayedWeekly, netPastBalance });
+    }
+    return rows;
+  }, [activeFormModelItems, filterDivision, productLookup, getPrevDayLeftover, getPrevDayNetBalance, formDate]);
+
+  // Single-pass summary computation across all slots (replaces ~150 repeated linear scans per keystroke)
+  const slotSummaryStats = useMemo(() => {
+    const hourlyStd = INDUSTRIAL_STANDARDS.standardQtyPerManday / 8;
+    const slotCount = formSlots.length || 1;
+    const safePlanQty = Number(displayTotalPlanQty) || 0;
+    const hourlyPlan = safePlanQty / slotCount;
+
+    const activeMetaList = activeFormModelItems.map((item: any) => ({
+      hourlyActuals: item.hourlyActuals || {},
+      meta: productLookup(item.productId),
+    }));
+    const rawMetaList = (formModelItems || []).map((item: any) => ({
+      hourlyActuals: item.hourlyActuals || {},
+      meta: productLookup(item.productId),
+    }));
+
+    return formSlots.map((slot: string) => {
+      let totalQty = 0;
+      for (let i = 0; i < activeMetaList.length; i++) {
+        const entry = activeMetaList[i];
+        if (filterDivision === "ALL" || entry.meta.prod?.group === filterDivision) {
+          totalQty += Number(entry.hourlyActuals[slot]) || 0;
+        }
+      }
+
+      let rawActual = 0;
+      let sumEq = 0;
+      let sumEqROStrict = 0;
+      let sumEqROAllMln = 0;
+      let sumEqBG = 0;
+      let sumEqRMA = 0;
+      let sumEqCombined = 0;
+
+      for (let i = 0; i < rawMetaList.length; i++) {
+        const { hourlyActuals, meta } = rawMetaList[i];
+        const qty = Number(hourlyActuals[slot]) || 0;
+        if (qty === 0) continue;
+        const prod = meta.prod;
+        const eq = Math.round(qty * meta.factor);
+        sumEqCombined += eq;
+        if (filterDivision === "ALL" || prod?.group === filterDivision) {
+          rawActual += qty;
+          sumEq += eq;
+        }
+        if (prod?.group === "MLN") {
+          sumEqROAllMln += eq;
+          if (!meta.isRMA) sumEqROStrict += eq;
+        }
+        if (prod?.group === "BG") {
+          sumEqBG += eq;
+        }
+        if (meta.isRMA) {
+          sumEqRMA += eq;
+        }
+      }
+
+      let completionRate = 0;
+      if (hourlyPlan > 0 && Number.isFinite(rawActual / hourlyPlan)) {
+        completionRate = Number(((rawActual / hourlyPlan) * 100).toFixed(1));
+      }
+
+      const workersRO = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0);
+      const workersRMA = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
+      const workersBG = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
+      const workersCombined = workersRO + workersBG + workersRMA;
+
+      const prodRO = workersRO > 0 ? Number(((sumEqROAllMln / (workersRO * hourlyStd)) * 100).toFixed(1)) : 0;
+      const prodRMA = workersRMA > 0 ? Number(((sumEqRMA / (workersRMA * hourlyStd)) * 100).toFixed(1)) : 0;
+      const prodBG = workersBG > 0 ? Number(((sumEqBG / (workersBG * hourlyStd)) * 100).toFixed(1)) : 0;
+      const prodCombined = workersCombined > 0 ? Number(((sumEqCombined / (workersCombined * hourlyStd)) * 100).toFixed(1)) : 0;
+
+      return {
+        slot,
+        totalQty,
+        sumEq,
+        sumEqROStrict,
+        sumEqBG,
+        sumEqRMA,
+        completionRate,
+        workersRO,
+        workersRMA,
+        workersBG,
+        workersCombined,
+        prodRO,
+        prodRMA,
+        prodBG,
+        prodCombined,
+      };
+    });
+  }, [
+    formSlots,
+    activeFormModelItems,
+    formModelItems,
+    filterDivision,
+    productLookup,
+    displayTotalPlanQty,
+    formOfficialWorkersRO,
+    formSeasonalWorkersRO,
+    formOfficialWorkersRMA,
+    formSeasonalWorkersRMA,
+    formOfficialWorkersBG,
+    formSeasonalWorkersBG,
+  ]);
 
   // Tìm các model có trong KHSX Tháng ngày này nhưng chưa có trong bảng nhật ký ca
   const missingPlannedModels = useMemo(() => {
@@ -140,29 +909,73 @@ export const LoggingTab = ({
       const planVal = (monthlyPlan[ym]?.[p.id]?.[dayNum]) || 0;
       const leftover = (getPrevDayLeftover ? getPrevDayLeftover(p.id, formDate) : 0) || 0;
       if (planVal <= 0 && leftover <= 0) return false;
-      // Kiểm tra xem đã có trong bảng chưa qua Set O(1)
       const pKey = getCanonicalProductKey(p.id, products);
       return !chosenProductCanonicalKeys.has(pKey);
     });
   }, [formDate, monthlyPlan, products, filterDivision, chosenProductCanonicalKeys, getPrevDayLeftover]);
 
   const displayTotalDelayedQty = useMemo(() => {
-    return (activeFormModelItems || [])
-      .filter((item: any) => {
-        if (filterDivision === "ALL") return true;
-        const p = (products || []).find((x: any) => x.id === item.productId);
-        return p && p.group === filterDivision;
+    return visibleFormRows.reduce((sum, row) => sum + row.delayedWeekly, 0);
+  }, [visibleFormRows]);
+
+  // Paginated records slice
+  const recordsTotalPages = Math.max(1, Math.ceil(displayProductionLogs.length / recordsPageSize));
+  const safeRecordsPage = Math.min(recordsPage, recordsTotalPages);
+  const paginatedRecords = useMemo(() => {
+    const start = (safeRecordsPage - 1) * recordsPageSize;
+    return displayProductionLogs.slice(start, start + recordsPageSize);
+  }, [displayProductionLogs, safeRecordsPage, recordsPageSize]);
+
+  // Filtered + paginated hourly logs slice
+  const filteredHourlyLogs = useMemo(() => {
+    return (productionLogs || []).filter((log: any) => {
+      const matchDate = recordsFilterDate === "ALL" || log.date === recordsFilterDate;
+      const matchDivision = filterDivision === "ALL" || log.productGroup === filterDivision;
+      return matchDate && matchDivision;
+    });
+  }, [productionLogs, recordsFilterDate, filterDivision]);
+
+  const hourlyTotalPages = Math.max(1, Math.ceil(filteredHourlyLogs.length / hourlyPageSize));
+  const safeHourlyPage = Math.min(hourlyPage, hourlyTotalPages);
+  const paginatedHourlyLogs = useMemo(() => {
+    const start = (safeHourlyPage - 1) * hourlyPageSize;
+    return filteredHourlyLogs.slice(start, start + hourlyPageSize);
+  }, [filteredHourlyLogs, safeHourlyPage, hourlyPageSize]);
+
+  const hourlyChartTotals = useMemo(() => {
+    let totalQty = 0;
+    let totalEq = 0;
+    for (const curr of hourlyChartData || []) {
+      totalQty += curr["Sản lượng (Cái)"] || 0;
+      totalEq += curr["Quy đổi (SP)"] || 0;
+    }
+    return { totalQty, totalEq };
+  }, [hourlyChartData]);
+
+  // Paginated daily summaries slice
+  const dailyTotalPages = Math.max(1, Math.ceil(displayDailySummaries.length / dailyPageSize));
+  const safeDailyPage = Math.min(dailyPage, dailyTotalPages);
+  const paginatedDailySummaries = useMemo(() => {
+    const start = (safeDailyPage - 1) * dailyPageSize;
+    return displayDailySummaries.slice(start, start + dailyPageSize);
+  }, [displayDailySummaries, safeDailyPage, dailyPageSize]);
+
+  // Only filter modal products while modal is open
+  const filteredModalProducts = useMemo(() => {
+    if (!isAddModelModalOpen) return [];
+    const query = modelSearchQuery.trim().toUpperCase();
+    const uniqueProducts = deduplicateProductDefinitions(products);
+    return uniqueProducts
+      .filter((p: any) => modelModalDivision === "ALL" || p.group === modelModalDivision)
+      .filter((p: any) => {
+        if (!query) return true;
+        const modelCode = getProductModelCode(p.name, p.code).toUpperCase();
+        const code = (p.code || "").toUpperCase();
+        const name = (p.name || "").toUpperCase();
+        return modelCode.includes(query) || code.includes(query) || name.includes(query);
       })
-      .reduce((sum: number, item: any) => {
-        const delayed = Math.max(
-          0,
-          (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-            ? Number(item.delayedWeeklyQty) || 0
-            : (getPrevDayLeftover ? getPrevDayLeftover(item.productId, formDate) || 0 : 0)
-        );
-        return sum + delayed;
-      }, 0);
-  }, [activeFormModelItems, filterDivision, products, getPrevDayLeftover, formDate]);
+      .sort((a: any, b: any) => getProductModelCode(a.name, a.code).localeCompare(getProductModelCode(b.name, b.code)));
+  }, [isAddModelModalOpen, products, modelModalDivision, modelSearchQuery]);
 
   return (
     <motion.div
@@ -447,178 +1260,25 @@ export const LoggingTab = ({
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-800 bg-slate-950/30 text-slate-200">
-                          {activeFormModelItems
-                            .filter((item) => {
-                              if (filterDivision === "ALL") return true;
-                              const pool = [...products, ...SUNHOUSE_PRODUCTS];
-                              const p = products.find((x) => x.id === item.productId || isSameProduct(x.id, item.productId, pool));
-                              if (!p) return true;
-                              return p.group === filterDivision;
-                            })
-                            .map((item, idx) => {
-                              const pool = [...products, ...SUNHOUSE_PRODUCTS];
-                              const prodDef =
-                                products.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, pool)) ||
-                                SUNHOUSE_PRODUCTS.find((p) => p.id === item.productId || isSameProduct(p.id, item.productId, pool)) ||
-                                products[0];
-                              if (!prodDef) return null;
-                              // Tính chính xác tổng sản lượng thực tế theo danh sách khung giờ hợp lệ
-                              const modelActual = formSlots.length > 0
-                                ? formSlots.reduce((sum: number, slot: string) => sum + getModelSlotActual(item.hourlyActuals, slot), 0)
-                                : calculateModelTotalActual(item.hourlyActuals);
-                              const delayedWeekly = Math.max(
-                                0,
-                                (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-                                  ? Number(item.delayedWeeklyQty) || 0
-                                  : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate) || 0) : 0)
-                              );
-                              const netPastBalance = (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-                                ? Number(item.delayedWeeklyQty) || 0
-                                : (getPrevDayNetBalance ? (getPrevDayNetBalance(item.productId, formDate) || 0) : 0);
-                              const dailyTarget = (item.dailyPlan || 0);
-                              const effectivePlanBeforeToday = netPastBalance + dailyTarget;
-                              const hasPlanOrDelay = (effectivePlanBeforeToday > 0) || (delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0);
-                              const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
-
-                              return (
-                                <tr key={`model-row-${item.id || item.productId}`} className="hover:bg-slate-900/50 transition">
-                                  {/* 1. Model */}
-                                  <td className="py-0.5 px-1 sticky left-0 bg-slate-950/95 z-10 text-left border-r border-slate-800 min-w-[130px] w-[130px] shadow-sm">
-                                    <div className="flex gap-1 items-center w-full">
-                                      <span className="text-slate-500 font-bold ml-1 shrink-0 select-none whitespace-nowrap">{idx + 1}.</span>
-                                      <select
-                                        value={item.productId}
-                                        onChange={(e) => handleUpdateItem(item.id, { productId: e.target.value })}
-                                        className="w-full bg-transparent border-0 text-white font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono"
-                                      >
-                                        {availableProductsList.map((prod: any) => {
-                                          const isChosenElsewhere = item.productId !== prod.id && chosenProductIds.has(prod.id);
-                                          return (
-                                            <option
-                                              key={prod.id}
-                                              value={prod.id}
-                                              disabled={isChosenElsewhere}
-                                              className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
-                                            >
-                                              {getProductModelCode(prod.name)} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
-                                            </option>
-                                          );
-                                        })}
-                                      </select>
-                                    </div>
-                                  </td>
-
-                                  {/* 2. Số lượng trễ KH (Green cell in Excel) */}
-                                  <td className="p-0 border-r border-slate-800 bg-[#008000] col-delayed-green text-white font-bold text-center min-w-[58px] w-[58px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      value={delayedWeekly > 0 ? delayedWeekly : ""}
-                                      placeholder="-"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        const parsedVal = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
-                                        handleUpdateItem(item.id, { delayedWeeklyQty: parsedVal });
-                                      }}
-                                      className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-emerald-900 focus:outline-none font-bold text-white placeholder-emerald-200/60 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                      title="Số lượng trễ kế hoạch: Cộng dồn kế hoạch chưa hoàn thành trong tháng từ ngày 1 đến hết ngày hôm trước"
-                                    />
-                                  </td>
-
-                                  {/* 3. Khsx Ngày */}
-                                  <td className="p-0 border-r border-slate-800 min-w-[56px] w-[56px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      value={item.dailyPlan !== undefined && item.dailyPlan !== null && !Number.isNaN(item.dailyPlan) && item.dailyPlan !== 0 ? item.dailyPlan : ""}
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateItem(item.id, { dailyPlan: raw === "" ? 0 : parseInt(raw, 10) || 0 });
-                                      }}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          (e.target as HTMLInputElement).blur();
-                                          const raw = (e.target as HTMLInputElement).value;
-                                          handleCommitItemDailyPlan?.(item.id, raw === "" ? 0 : parseInt(raw, 10) || 0);
-                                        }
-                                      }}
-                                      onBlur={(e) => {
-                                        const raw = e.target.value;
-                                        handleCommitItemDailyPlan?.(item.id, raw === "" ? 0 : parseInt(raw, 10) || 0);
-                                      }}
-                                      className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-slate-900 focus:outline-none font-bold text-amber-400 placeholder-slate-700 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                      placeholder="-"
-                                      title="KHSX Ngày (nhấn ENTER để lưu)"
-                                    />
-                                  </td>
-
-                                  {/* 4. Thực Hiện (Luôn bằng Tổng sản lượng các khung giờ trong ca) */}
-                                  <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-white min-w-[50px] w-[50px] text-[11.5px]" title="Thực hiện = Tổng sản lượng các khung giờ">
-                                    {modelActual > 0 ? modelActual : "-"}
-                                  </td>
-
-                                  {/* 5. Còn Lại (Số lượng trễ KH + KHSX Ngày - Thực Hiện) */}
-                                  <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title="Còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
-                                    {hasPlanOrDelay ? remaining : "-"}
-                                  </td>
-
-                                  {/* 6. HSQĐ */}
-                                  <td className="py-0.5 px-0.5 border-r border-slate-800 text-cyan-500 font-bold min-w-[44px] w-[44px] text-center text-[11px]">
-                                    {prodDef.factor ? prodDef.factor.toFixed(2) : "1.00"}
-                                  </td>
-
-                                  {/* 7. Sản lượng theo múi giờ */}
-                                  {formSlots.map(slot => {
-                                    const slotVal = getModelSlotActual(item.hourlyActuals, slot);
-                                    return (
-                                      <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                        <input
-                                          type="number"
-                                          min={0}
-                                          value={slotVal > 0 ? slotVal : ""}
-                                          onChange={(e) => {
-                                            const raw = e.target.value;
-                                            handleUpdateItemHourly(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
-                                          }}
-                                          onKeyDown={(e) => {
-                                            if (e.key === 'Enter') {
-                                              (e.target as HTMLInputElement).blur();
-                                              const raw = (e.target as HTMLInputElement).value;
-                                              handleCommitItemHourly?.(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
-                                            }
-                                          }}
-                                          onBlur={(e) => {
-                                            const raw = e.target.value;
-                                            handleCommitItemHourly?.(item.id, slot, raw === "" ? 0 : parseInt(raw, 10) || 0);
-                                          }}
-                                          className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-slate-900 focus:outline-none font-bold text-white placeholder-slate-700 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                          placeholder="-"
-                                          title={`Sản lượng khung giờ ${slot}`}
-                                        />
-                                      </td>
-                                    );
-                                  })}
-
-                                  {/* 8. Tổng sản lượng (Tổng cộng tất cả các khung giờ) */}
-                                  <td className="py-0.5 px-0.5 font-bold text-emerald-400 border-r border-slate-800 bg-slate-900/30 min-w-[62px] w-[62px] text-center text-[11.5px]" title="Tổng sản lượng = Sum(Khung giờ)">
-                                    {modelActual > 0 ? modelActual : "-"}
-                                  </td>
-
-                                  {/* 9. Xóa */}
-                                  <td className="py-0.5 px-0.5 text-center w-7 min-w-[28px]">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveItem(item.id || item.productId)}
-                                      className="text-rose-500 hover:text-rose-400 hover:bg-rose-950/50 p-0.5 rounded transition cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
-                                      disabled={activeFormModelItems.length === 1}
-                                      title={activeFormModelItems.length === 1 ? "Cần giữ ít nhất 1 model trong bảng" : "Xóa model này khỏi bảng"}
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5 mx-auto" />
-                                    </button>
-                                  </td>
-                                </tr>
-                              );
-                            })}
+                          {visibleFormRows.map((row, idx) => (
+                            <LoggingFormModelRow
+                              key={`model-row-${row.item.id || row.item.productId}`}
+                              item={row.item}
+                              idx={idx}
+                              prodDef={row.prodDef}
+                              delayedWeekly={row.delayedWeekly}
+                              netPastBalance={row.netPastBalance}
+                              formSlots={formSlots}
+                              availableProductsList={availableProductsList}
+                              chosenProductIds={chosenProductIds}
+                              isOnlyRow={activeFormModelItems.length === 1}
+                              onUpdateItem={stableUpdateItem}
+                              onUpdateItemHourly={stableUpdateItemHourly}
+                              onCommitItemHourly={stableCommitItemHourly}
+                              onCommitItemDailyPlan={stableCommitItemDailyPlan}
+                              onRemoveItem={stableRemoveItem}
+                            />
+                          ))}
 
                           {/* 2. Add Row Button */}
                           <tr key="add-row-btn">
@@ -690,12 +1350,9 @@ export const LoggingTab = ({
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 min-w-[44px] w-[44px]">
                               -
                             </td>
-                            {formSlots.map(slot => {
-                              const sum = activeFormModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
-                                .reduce((acc, item) => acc + (item.hourlyActuals[slot] || 0), 0);
-                              return <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 min-w-[45px] w-[45px] text-center font-bold">{sum || 0}</td>
-                            })}
+                            {slotSummaryStats.map(st => (
+                              <td key={st.slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 min-w-[45px] w-[45px] text-center font-bold">{st.totalQty || 0}</td>
+                            ))}
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 font-bold text-center min-w-[62px] w-[62px]">{(Number(displayTotalActualQty) || 0)}</td>
                             <td className="w-7 min-w-[28px]"></td>
                           </tr>
@@ -706,17 +1363,9 @@ export const LoggingTab = ({
                               Tổng sản phẩm quy đổi (SP)
                             </td>
                             <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                            {formSlots.map(slot => {
-                              let sumEq = 0;
-                              formModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
-                                .forEach(item => {
-                                const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                const factor = Number(p?.factor) || 1;
-                                sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * factor);
-                              });
-                              return <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-blue-700 dark:text-blue-400 font-bold">{sumEq || 0}</td>
-                            })}
+                            {slotSummaryStats.map(st => (
+                              <td key={st.slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-blue-700 dark:text-blue-400 font-bold">{st.sumEq || 0}</td>
+                            ))}
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-blue-700 dark:text-blue-400 text-center font-bold min-w-[62px] w-[62px]">{Number(displayTotalEqQty) || 0}</td>
                             <td className="w-7 min-w-[28px]"></td>
                           </tr>
@@ -728,17 +1377,9 @@ export const LoggingTab = ({
                                 Sản Phẩm QĐ RO (SP)
                               </td>
                               <td colSpan={5} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEq = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  const isRMA = p.group === "RMA" || (p.group === "MLN" && (p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma")));
-                                  if (p.group === "MLN" && !isRMA) {
-                                    sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
-                                  }
-                                });
-                                return <td key={slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{sumEq || 0}</td>
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{st.sumEqROStrict || 0}</td>
+                              ))}
                               <td className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold min-w-[62px] w-[62px]">{formAggregates.totalEqQtyRO || 0}</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -751,16 +1392,9 @@ export const LoggingTab = ({
                                 Sản Phẩm QĐ BG (SP)
                               </td>
                               <td colSpan={5} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEq = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  if (p.group === "BG") {
-                                    sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
-                                  }
-                                });
-                                return <td key={slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{sumEq || 0}</td>
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{st.sumEqBG || 0}</td>
+                              ))}
                               <td className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold min-w-[62px] w-[62px]">{formAggregates.totalEqQtyBG || 0}</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -773,17 +1407,9 @@ export const LoggingTab = ({
                                 Sản Phẩm QĐ RMA (SP)
                               </td>
                               <td colSpan={5} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEq = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  const isRMA = p.group === "RMA" || (p.group === "MLN" && (p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma")));
-                                  if (isRMA) {
-                                    sumEq += Math.round((Number(item.hourlyActuals[slot]) || 0) * (Number(p.factor) || 1));
-                                  }
-                                });
-                                return <td key={slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{sumEq || 0}</td>
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center min-w-[45px] w-[45px]">{st.sumEqRMA || 0}</td>
+                              ))}
                               <td className="py-0.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold min-w-[62px] w-[62px]">{formAggregates.totalEqQtyRMA || 0}</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -795,21 +1421,14 @@ export const LoggingTab = ({
                               Tỷ lệ hoàn thành KHSX (%)
                             </td>
                             <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                            {formSlots.map(slot => {
-                              const sumActual = formModelItems
-                                .filter(item => filterDivision === "ALL" || (products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0]).group === filterDivision)
-                                .reduce((acc, item) => acc + (Number(item.hourlyActuals[slot]) || 0), 0);
+                            {slotSummaryStats.map(st => {
                               const safePlanQty = Number(displayTotalPlanQty) || 0;
-                              const hourlyPlan = safePlanQty / (formSlots.length || 1);
-                              let rate = 0;
-                              if (hourlyPlan > 0 && Number.isFinite(sumActual / hourlyPlan)) {
-                                rate = Number(((sumActual / hourlyPlan) * 100).toFixed(1));
-                              }
+                              const rate = st.completionRate;
                               return (
-                                <td key={slot} className={`py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center font-bold ${rate >= 100 ? "text-emerald-500" : rate > 0 ? "text-amber-500" : "text-rose-500"}`}>
+                                <td key={st.slot} className={`py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center font-bold ${rate >= 100 ? "text-emerald-500" : rate > 0 ? "text-amber-500" : "text-rose-500"}`}>
                                   {safePlanQty > 0 ? `${Number.isFinite(rate) ? rate : 0}%` : "-"}
                                 </td>
-                              )
+                              );
                             })}
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-amber-500 font-bold text-center min-w-[62px] w-[62px]">
                               {(() => {
@@ -831,26 +1450,11 @@ export const LoggingTab = ({
                                 NSLĐ DCRO (%)
                               </td>
                               <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEqRO = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  if (!p) return;
-                                  if (p.group === "MLN") {
-                                    sumEqRO += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-                                  }
-                                });
-                                const workersRO = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0);
-                                let prodPct = 0;
-                                if (workersRO > 0) {
-                                  prodPct = Number(((sumEqRO / (workersRO * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-                                }
-                                return (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-emerald-500 font-bold">
-                                    {prodPct > 0 ? `${prodPct}%` : "-"}
-                                  </td>
-                                )
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-emerald-500 font-bold">
+                                  {st.prodRO > 0 ? `${st.prodRO}%` : "-"}
+                                </td>
+                              ))}
                               <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 font-bold text-center text-emerald-500 min-w-[62px] w-[62px]">{(formAggregates.avgProductivityRO || 0).toFixed(1)}%</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -863,32 +1467,11 @@ export const LoggingTab = ({
                                 NSLĐ DCRMA (%)
                               </td>
                               <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEqRMA = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  if (!p) return;
-                                  const isRMA = p.group === "RMA" || 
-                                                (p.group === "MLN" && (
-                                                  p.name.toLowerCase().includes("rma") || 
-                                                  p.code.toLowerCase().includes("rma") || 
-                                                  p.id.toLowerCase().includes("rma")
-                                                ));
-                                  if (isRMA) {
-                                    sumEqRMA += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-                                  }
-                                });
-                                const workersRMA = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
-                                let prodPct = 0;
-                                if (workersRMA > 0) {
-                                  prodPct = Number(((sumEqRMA / (workersRMA * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-                                }
-                                return (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-amber-500 font-bold">
-                                    {prodPct > 0 ? `${prodPct}%` : "-"}
-                                  </td>
-                                )
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-amber-500 font-bold">
+                                  {st.prodRMA > 0 ? `${st.prodRMA}%` : "-"}
+                                </td>
+                              ))}
                               <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 font-bold text-center text-amber-500 min-w-[62px] w-[62px]">{(formAggregates.avgProductivityRMA || 0).toFixed(1)}%</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -901,25 +1484,11 @@ export const LoggingTab = ({
                                 NSLĐ DCBG (%)
                               </td>
                               <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEqBG = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  if (p.group === "BG") {
-                                    sumEqBG += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-                                  }
-                                });
-                                const workersBG = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
-                                let prodPct = 0;
-                                if (workersBG > 0) {
-                                  prodPct = Number(((sumEqBG / (workersBG * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-                                }
-                                return (
-                                  <td key={slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-sky-500 font-bold">
-                                    {prodPct > 0 ? `${prodPct}%` : "-"}
-                                  </td>
-                                )
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-sky-500 font-bold">
+                                  {st.prodBG > 0 ? `${st.prodBG}%` : "-"}
+                                </td>
+                              ))}
                               <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 font-bold text-center text-sky-500 min-w-[62px] w-[62px]">{(formAggregates.avgProductivityBG || 0).toFixed(1)}%</td>
                               <td className="w-7 min-w-[28px]"></td>
                             </tr>
@@ -932,23 +1501,11 @@ export const LoggingTab = ({
                                 NSLĐ PX LR (%)
                               </td>
                               <td colSpan={5} className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 font-normal">-</td>
-                              {formSlots.map(slot => {
-                                let sumEqCombined = 0;
-                                formModelItems.forEach(item => {
-                                  const p = products.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || SUNHOUSE_PRODUCTS.find(x => x.id === item.productId || isSameProduct(x.id, item.productId, [...products, ...SUNHOUSE_PRODUCTS])) || products[0];
-                                  sumEqCombined += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-                                });
-                                const workersCombined = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0) + (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0) + (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
-                                let prodPct = 0;
-                                if (workersCombined > 0) {
-                                  prodPct = Number(((sumEqCombined / (workersCombined * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-                                }
-                                return (
-                                  <td key={slot} className="py-1.5 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-rose-500 font-bold">
-                                    {prodPct > 0 ? `${prodPct}%` : "-"}
-                                  </td>
-                                )
-                              })}
+                              {slotSummaryStats.map(st => (
+                                <td key={st.slot} className="py-1.5 px-0.5 border-r border-slate-300 dark:border-slate-800 min-w-[45px] w-[45px] text-center text-rose-500 font-bold">
+                                  {st.prodCombined > 0 ? `${st.prodCombined}%` : "-"}
+                                </td>
+                              ))}
                               <td className="py-1.5 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-rose-500 min-w-[62px] w-[62px]">{(formAggregates.avgProductivity || 0).toFixed(1)}%</td>
                               <td className="w-7 min-w-[28px] bg-slate-700/80"></td>
                             </tr>
@@ -969,59 +1526,25 @@ export const LoggingTab = ({
                                 <td colSpan={formSlots.length + 2}></td>
                               </tr>
 
-                              <tr key="ro-official-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-rose-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS CHÍNH THỨC RO
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formOfficialWorkersRO[slot] !== undefined && !Number.isNaN(formOfficialWorkersRO[slot]) && formOfficialWorkersRO[slot] !== 0 ? formOfficialWorkersRO[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateOfficialWorkerRO(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-rose-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRO || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS CHÍNH THỨC RO"
+                                textClass="text-rose-300"
+                                workersMap={formOfficialWorkersRO}
+                                totalCount={formOfficialCountRO}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateOfficialRO}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
-                              <tr key="ro-seasonal-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-amber-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS THỜI VỤ RO
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formSeasonalWorkersRO[slot] !== undefined && !Number.isNaN(formSeasonalWorkersRO[slot]) && formSeasonalWorkersRO[slot] !== 0 ? formSeasonalWorkersRO[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateSeasonalWorkerRO(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-amber-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRO || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS THỜI VỤ RO"
+                                textClass="text-amber-300"
+                                workersMap={formSeasonalWorkersRO}
+                                totalCount={formSeasonalCountRO}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateSeasonalRO}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
                               <tr key="ro-total-workers" className="bg-emerald-950/30 text-[11px] total-row-ro">
                                 <td className="py-1 px-1.5 text-left text-emerald-400 font-bold border-r border-slate-800 sticky left-0 bg-emerald-950/90 z-10 whitespace-nowrap text-[10.5px] min-w-[130px] w-[130px] shadow-sm">
@@ -1068,59 +1591,25 @@ export const LoggingTab = ({
                                 <td colSpan={formSlots.length + 2}></td>
                               </tr>
 
-                              <tr key="rma-official-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-rose-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS CHÍNH THỨC RMA
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formOfficialWorkersRMA[slot] !== undefined && !Number.isNaN(formOfficialWorkersRMA[slot]) && formOfficialWorkersRMA[slot] !== 0 ? formOfficialWorkersRMA[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateOfficialWorkerRMA(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-rose-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountRMA || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS CHÍNH THỨC RMA"
+                                textClass="text-rose-300"
+                                workersMap={formOfficialWorkersRMA}
+                                totalCount={formOfficialCountRMA}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateOfficialRMA}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
-                              <tr key="rma-seasonal-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-amber-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS THỜI VỤ RMA
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formSeasonalWorkersRMA[slot] !== undefined && !Number.isNaN(formSeasonalWorkersRMA[slot]) && formSeasonalWorkersRMA[slot] !== 0 ? formSeasonalWorkersRMA[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateSeasonalWorkerRMA(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-amber-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountRMA || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS THỜI VỤ RMA"
+                                textClass="text-amber-300"
+                                workersMap={formSeasonalWorkersRMA}
+                                totalCount={formSeasonalCountRMA}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateSeasonalRMA}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
                               <tr key="rma-total-workers" className="bg-amber-950/30 text-[11px] total-row-rma">
                                 <td className="py-1 px-1.5 text-left text-amber-400 font-bold border-r border-slate-800 sticky left-0 bg-amber-950/90 z-10 whitespace-nowrap text-[10.5px] min-w-[130px] w-[130px] shadow-sm">
@@ -1167,59 +1656,25 @@ export const LoggingTab = ({
                                 <td colSpan={formSlots.length + 2}></td>
                               </tr>
 
-                              <tr key="bg-official-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-rose-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS CHÍNH THỨC BG
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formOfficialWorkersBG[slot] !== undefined && !Number.isNaN(formOfficialWorkersBG[slot]) && formOfficialWorkersBG[slot] !== 0 ? formOfficialWorkersBG[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateOfficialWorkerBG(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-rose-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-rose-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formOfficialCountBG || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS CHÍNH THỨC BG"
+                                textClass="text-rose-300"
+                                workersMap={formOfficialWorkersBG}
+                                totalCount={formOfficialCountBG}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateOfficialBG}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
-                              <tr key="bg-seasonal-workers" className="bg-slate-900/40">
-                                <td className="py-0.5 px-1.5 text-left text-amber-300 font-bold border-r border-slate-800 sticky left-0 bg-slate-900/90 z-10 whitespace-nowrap text-[10px] min-w-[130px] w-[130px] shadow-sm">
-                                  ↳ NS THỜI VỤ BG
-                                </td>
-                                <td colSpan={5} className="border-r border-slate-800 bg-slate-900/40"></td>
-                                {formSlots.map(slot => (
-                                  <td key={slot} className="p-0 border-r border-slate-800 min-w-[45px] w-[45px]">
-                                    <input
-                                      type="number"
-                                      min={0}
-                                      step="0.01"
-                                      value={formSeasonalWorkersBG[slot] !== undefined && !Number.isNaN(formSeasonalWorkersBG[slot]) && formSeasonalWorkersBG[slot] !== 0 ? formSeasonalWorkersBG[slot] : ""}
-                                      placeholder="0"
-                                      onChange={(e) => {
-                                        const raw = e.target.value;
-                                        handleUpdateSeasonalWorkerBG(slot, raw === "" ? 0 : parseFloat(raw) || 0);
-                                      }}
-                                      onKeyDown={(e) => { if (e.key === "Enter") { (e.target as HTMLInputElement).blur(); handleCommitWorkerDraft?.(); } }}
-                                      onBlur={() => handleCommitWorkerDraft?.()}
-                                      className="w-full h-full min-h-[24px] bg-transparent text-center text-amber-300 font-bold focus:bg-slate-800 focus:outline-none text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                                    />
-                                  </td>
-                                ))}
-                                <td className="border-r border-slate-800 text-amber-300 font-bold text-center min-w-[62px] w-[62px] text-[11px]">{formSeasonalCountBG || 0}</td>
-                                <td className="w-7 min-w-[28px]"></td>
-                              </tr>
+                              <WorkerInputRow
+                                label="↳ NS THỜI VỤ BG"
+                                textClass="text-amber-300"
+                                workersMap={formSeasonalWorkersBG}
+                                totalCount={formSeasonalCountBG}
+                                formSlots={formSlots}
+                                onUpdateSlot={stableUpdateSeasonalBG}
+                                onCommit={stableCommitWorkerDraft}
+                              />
 
                               <tr key="bg-total-workers" className="bg-sky-950/30 text-[11px] total-row-bg">
                                 <td className="py-1 px-1.5 text-left text-sky-400 font-bold border-r border-slate-800 sticky left-0 bg-sky-950/90 z-10 whitespace-nowrap text-[10.5px] min-w-[130px] w-[130px] shadow-sm">
@@ -1284,14 +1739,24 @@ export const LoggingTab = ({
                       </table>
                     </div>
 
-                    {/* Hourly Productivity Chart */}
+                    {/* Hourly Productivity Chart (lazy-rendered to keep 15-hour table typing instant) */}
                     {formSlots.length > 0 && (
-                      <div className="border border-slate-800 rounded-lg p-4 bg-slate-900/30">
-                        <h4 className="text-[11px] font-bold text-slate-300 uppercase mb-2 flex items-center gap-1.5">
-                          <Activity className="w-3.5 h-3.5 text-rose-500" />
-                          Biểu đồ NSLĐ từng khung giờ
-                        </h4>
-                        <div className="h-[360px] w-full min-w-0 mt-2">
+                      <div className="border border-slate-800 rounded-lg p-3 bg-slate-900/30">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-[11px] font-bold text-slate-300 uppercase flex items-center gap-1.5">
+                            <Activity className="w-3.5 h-3.5 text-rose-500" />
+                            Biểu đồ NSLĐ từng khung giờ
+                          </h4>
+                          <button
+                            type="button"
+                            onClick={() => setShowFormHourlyChart((prev) => !prev)}
+                            className="px-2.5 py-1 rounded border border-slate-700 bg-slate-950 hover:bg-slate-800 text-[11px] font-semibold text-sky-400 cursor-pointer transition"
+                          >
+                            {showFormHourlyChart ? "Ẩn biểu đồ" : "Hiện biểu đồ NSLĐ theo giờ"}
+                          </button>
+                        </div>
+                        {showFormHourlyChart && (
+                        <div className="h-[360px] w-full min-w-0 mt-3">
                           <ResponsiveContainer width="100%" height="100%" minWidth={0} minHeight={0} initialDimension={{ width: 600, height: 300 }} debounce={50}>
                             <ComposedChart data={formHourlyChartData} margin={{ top: 75, right: 10, left: -20, bottom: 5 }}>
                               <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />
@@ -1327,6 +1792,7 @@ export const LoggingTab = ({
                             </ComposedChart>
                           </ResponsiveContainer>
                         </div>
+                        )}
                       </div>
                     )}
 
@@ -1488,81 +1954,32 @@ export const LoggingTab = ({
                                 </td>
                               </tr>
                             ) : (
-                              displayProductionLogs.map((log) => (
-                                <tr key={log.id} className="hover:bg-slate-900 transition text-slate-300">
-                                  <td className="py-3 px-3">
-                                    <div className="font-medium text-white">{log.date}</div>
-                                    <div className="text-[10px] text-slate-500 font-mono">{log.shift}</div>
-                                  </td>
-                                  <td className="py-3 px-3">
-                                    <span className="font-semibold text-slate-200 block">{log.lineName}</span>
-                                    <span className="text-[10px] text-slate-500 block">SUNHOUSE Binh Duong</span>
-                                  </td>
-                                  <td className="py-3 px-3">
-                                    <span className="font-medium text-slate-400 block text-[11px]">{log.productName}</span>
-                                    {log.hourlyActuals && (
-                                      <div className="flex flex-wrap gap-1 mt-1 max-w-[280px]">
-                                        {(() => {
-                                          const cleanHourly = canonicalizeHourlyActuals(log.hourlyActuals);
-                                          const sortedSlots = deduplicateAndSortSlots(Object.keys(cleanHourly));
-                                          return sortedSlots.map((slot) => {
-                                            const val = cleanHourly[slot];
-                                            if (val === undefined || val === null || val <= 0) return null;
-                                            return (
-                                              <span
-                                                key={slot}
-                                                className="text-[9px] bg-slate-950 px-1.5 py-0.2 rounded border border-slate-800 text-slate-400 font-mono"
-                                                title={`Khung giờ ${slot}: ${val}`}
-                                              >
-                                                {slot}: <span className="text-sky-400 font-extrabold">{val}</span>
-                                              </span>
-                                            );
-                                          });
-                                        })()}
-                                      </div>
-                                    )}
-                                  </td>
-                                  <td className="py-3 px-3 text-right font-mono font-medium text-white">
-                                    {calculateModelTotalActual(log.hourlyActuals) || log.actualUnits || 0}
-                                  </td>
-                                  <td className="py-3 px-3 text-right font-mono text-cyan-500 font-bold">x{log.equivalentFactor || 0}</td>
-                                  <td className="py-3 px-3 text-right font-mono font-bold text-white">
-                                    {Math.round((calculateModelTotalActual(log.hourlyActuals) || log.actualUnits || 0) * (log.equivalentFactor || 1))}
-                                  </td>
-                                  <td className="py-3 px-3 text-right font-mono">{log.workersCount || 0}</td>
-                                  <td className="py-3 px-3 text-center">
-                                    <span className={`inline-block font-mono font-bold px-1.5 py-0.2 rounded text-[10px] ${
-                                      Number(log.laborProductivityPercent) >= kpis.monthTarget
-                                        ? "bg-emerald-950 text-emerald-400 border border-emerald-800"
-                                        : "bg-amber-950 text-amber-400 border border-amber-800"
-                                    }`}>
-                                      {(Number(log.laborProductivityPercent) || 0).toFixed(1)}%
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-3 text-center">
-                                    <div className="flex items-center justify-center gap-1">
-                                      <button
-                                        onClick={() => handleEditLog(log.date, log.shift)}
-                                        className="p-1 text-slate-400 hover:text-cyan-500 rounded hover:bg-sky-950 bg-transparent border border-transparent transition cursor-pointer"
-                                        title="Chỉnh sửa nhật ký này"
-                                      >
-                                        <Edit className="w-4 h-4 inline-block" />
-                                      </button>
-                                      <button
-                                        onClick={() => handleDeleteLog(log.id)}
-                                        className="p-1 text-slate-400 hover:text-rose-500 rounded hover:bg-rose-950 bg-transparent border border-transparent transition cursor-pointer"
-                                        title="Xóa dòng nhật ký"
-                                      >
-                                        <Trash2 className="w-4 h-4 inline-block" />
-                                      </button>
-                                    </div>
-                                  </td>
-                                </tr>
+                              paginatedRecords.map((log: any) => (
+                                <LogRecordRow
+                                  key={log.id}
+                                  log={log}
+                                  monthTarget={kpis.monthTarget}
+                                  onEdit={stableEditLog}
+                                  onDelete={stableDeleteLog}
+                                />
                               ))
                             )}
                           </tbody>
                         </table>
                       </div>
+                      {displayProductionLogs.length > 0 && (
+                        <PaginationBar
+                          page={safeRecordsPage}
+                          totalItems={displayProductionLogs.length}
+                          pageSize={recordsPageSize}
+                          onPageChange={setRecordsPage}
+                          onPageSizeChange={(s) => {
+                            setRecordsPageSize(s);
+                            setRecordsPage(1);
+                          }}
+                          unitLabel="bản ghi"
+                        />
+                      )}
                     </motion.div>
                   )}
 
@@ -1597,14 +2014,14 @@ export const LoggingTab = ({
                           <div className="text-center">
                             <span className="text-slate-500 text-[10px] block font-sans">Tổng SL (Cái)</span>
                             <span className="text-sm font-bold text-white">
-                              {hourlyChartData.reduce((acc, curr) => acc + curr["Sản lượng (Cái)"], 0)} Cái
+                              {hourlyChartTotals.totalQty} Cái
                             </span>
                           </div>
                           <div className="border-l border-slate-800 h-8 self-center"></div>
                           <div className="text-center">
                             <span className="text-slate-500 text-[10px] block font-sans">Tổng Quy Đổi</span>
                             <span className="text-sm font-bold text-sky-400">
-                              {hourlyChartData.reduce((acc, curr) => acc + curr["Quy đổi (SP)"], 0)} SP
+                              {hourlyChartTotals.totalEq} SP
                             </span>
                           </div>
                         </div>
@@ -1667,99 +2084,37 @@ export const LoggingTab = ({
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800 font-mono text-[11px]">
-                            {(() => {
-                              const filteredLogs = productionLogs.filter((log) => {
-                                const matchDate = recordsFilterDate === "ALL" || log.date === recordsFilterDate;
-                                const matchDivision = filterDivision === "ALL" || log.productGroup === filterDivision;
-                                return matchDate && matchDivision;
-                              });
-
-                              if (filteredLogs.length === 0) {
-                                return (
-                                  <tr key="empty-hourly">
-                                    <td colSpan={13} className="py-8 text-center text-slate-500 italic font-sans">
-                                      Không có dữ liệu khớp với bộ lọc ngày hoặc tổ sản xuất.
-                                    </td>
-                                  </tr>
-                                );
-                              }
-
-                              return filteredLogs.map((log) => {
-                                const h08_09 = getModelSlotActual(log.hourlyActuals, "8h-9h");
-                                const h09_10 = getModelSlotActual(log.hourlyActuals, "9h-10h");
-                                const h10_11 = getModelSlotActual(log.hourlyActuals, "10h-11h");
-                                const h11_12 = getModelSlotActual(log.hourlyActuals, "11h-12h");
-                                const h13_14 = getModelSlotActual(log.hourlyActuals, "13h-14h");
-                                const h14_15 = getModelSlotActual(log.hourlyActuals, "14h-15h");
-                                const h15_16 = getModelSlotActual(log.hourlyActuals, "15h-16h");
-                                const h16_17 = getModelSlotActual(log.hourlyActuals, "16h-17h");
-                                const h17_18 = getModelSlotActual(log.hourlyActuals, "17h-18h");
-                                const h18_19 = getModelSlotActual(log.hourlyActuals, "18h-19h");
-                                const h19_20 = getModelSlotActual(log.hourlyActuals, "19h-20h");
-                                const totalUnits = calculateModelTotalActual(log.hourlyActuals) || log.actualUnits || 0;
-
-                                return (
-                                  <tr key={log.id} className="hover:bg-slate-900 transition text-slate-300">
-                                    <td className="py-2.5 px-3">
-                                      <div className="text-white font-medium font-sans text-[11.5px] whitespace-normal break-words max-w-[250px]" title={log.productName}>
-                                        {log.productName}
-                                      </div>
-                                      <div className="text-[9px] text-slate-500 font-mono">
-                                        {log.date} | {log.lineName} | {log.shift.split(" ")[0]}
-                                      </div>
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h08_09 > 0 ? h08_09 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h09_10 > 0 ? h09_10 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h10_11 > 0 ? h10_11 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h11_12 > 0 ? h11_12 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h13_14 > 0 ? h13_14 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h14_15 > 0 ? h14_15 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h15_16 > 0 ? h15_16 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h16_17 > 0 ? h16_17 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h17_18 > 0 ? h17_18 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h18_19 > 0 ? h18_19 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-1.5 text-center bg-slate-950 text-sky-400 font-bold border-r border-slate-900">
-                                      {h19_20 > 0 ? h19_20 : <span className="text-slate-700 font-normal text-[10px]">-</span>}
-                                    </td>
-                                    <td className="py-2.5 px-2 text-right font-bold text-white text-[11px]">
-                                      {totalUnits}
-                                    </td>
-                                    <td className="py-2.5 px-2.5 text-center">
-                                      <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
-                                        (Number(log.laborProductivityPercent) || 0) >= kpis.monthTarget
-                                          ? "bg-emerald-950/60 text-emerald-400 border-emerald-900/50"
-                                          : "bg-amber-950/60 text-amber-400 border-amber-900/50"
-                                      }`}>
-                                        {(Number(log.laborProductivityPercent) || 0).toFixed(0)}%
-                                      </span>
-                                    </td>
-                                  </tr>
-                                );
-                              });
-                            })()}
+                            {filteredHourlyLogs.length === 0 ? (
+                              <tr key="empty-hourly">
+                                <td colSpan={13} className="py-8 text-center text-slate-500 italic font-sans">
+                                  Không có dữ liệu khớp với bộ lọc ngày hoặc tổ sản xuất.
+                                </td>
+                              </tr>
+                            ) : (
+                              paginatedHourlyLogs.map((log: any) => (
+                                <HourlyMatrixRow
+                                  key={log.id}
+                                  log={log}
+                                  monthTarget={kpis.monthTarget}
+                                />
+                              ))
+                            )}
                           </tbody>
                         </table>
                       </div>
+                      {filteredHourlyLogs.length > 0 && (
+                        <PaginationBar
+                          page={safeHourlyPage}
+                          totalItems={filteredHourlyLogs.length}
+                          pageSize={hourlyPageSize}
+                          onPageChange={setHourlyPage}
+                          onPageSizeChange={(s) => {
+                            setHourlyPageSize(s);
+                            setHourlyPage(1);
+                          }}
+                          unitLabel="bản ghi"
+                        />
+                      )}
                     </motion.div>
                   )}
 
@@ -1800,58 +2155,31 @@ export const LoggingTab = ({
                                 </td>
                               </tr>
                             ) : (
-                              displayDailySummaries.map((summary) => (
-                                <tr key={summary.date} className="hover:bg-slate-900 transition text-slate-300">
-                                  <td className="py-3.5 px-3">
-                                    <span className="font-bold text-white block text-[12px]">{summary.date}</span>
-                                    <span className="text-[10px] text-rose-400 font-mono font-bold block mt-0.5">
-                                      {summary.recordsCount} bản ghi n.ký
-                                    </span>
-                                  </td>
-                                  <td className="py-3.5 px-3 font-mono text-[11px]">
-                                    <div className="text-slate-200">{summary.shiftCount} ca sản xuất</div>
-                                    <div className="text-[10px] text-slate-500 mt-0.5">{summary.recordsCount} models</div>
-                                  </td>
-                                  <td className="py-3.5 px-3 text-[11px] font-sans text-slate-300">
-                                    <div className="flex flex-col gap-0.5">
-                                      {summary.uniqueLines.map((l) => (
-                                        <span key={l} className="text-slate-300 font-semibold">• {l}</span>
-                                      ))}
-                                    </div>
-                                  </td>
-                                  <td className="py-3.5 px-3">
-                                    <div className="flex flex-wrap gap-1 max-w-[190px]">
-                                      {summary.uniqueProducts.map((p) => (
-                                        <span key={p} className="text-[9px] bg-slate-900 text-slate-400 border border-slate-800 px-1.5 py-0.2 rounded whitespace-normal break-words max-w-[250px]" title={p}>
-                                          {p}
-                                        </span>
-                                      ))}
-                                    </div>
-                                  </td>
-                                  <td className="py-3.5 px-3 text-right font-mono text-white text-[11.5px] font-bold">
-                                    {summary.totalActual || 0} <span className="text-[10px] text-slate-500 font-normal">Cái</span>
-                                  </td>
-                                  <td className="py-3.5 px-3 text-right font-mono text-sky-400 font-extrabold text-[12px]">
-                                    {summary.totalEquivalent || 0} <span className="font-normal text-[9px] text-slate-500">SP</span>
-                                  </td>
-                                  <td className="py-3.5 px-3 text-right font-mono text-indigo-400 text-[11.5px] font-bold">
-                                    {summary.totalWorkers || 0} <span className="text-[10px] text-slate-500 font-normal font-sans">công</span>
-                                  </td>
-                                  <td className="py-3.5 px-3 text-center">
-                                    <span className={`inline-block font-mono font-extrabold px-2.5 py-0.5 rounded text-[11px] border ${
-                                      Number(summary.avgProductivity) >= kpis.monthTarget
-                                        ? "bg-emerald-950/80 text-emerald-400 border-emerald-900/50"
-                                        : "bg-amber-950/80 text-amber-400 border-amber-900/50"
-                                    }`}>
-                                      {(Number(summary.avgProductivity) || 0).toFixed(1)}%
-                                    </span>
-                                  </td>
-                                </tr>
+                              paginatedDailySummaries.map((summary: any) => (
+                                <DailySummaryRow
+                                  key={summary.date}
+                                  summary={summary}
+                                  monthTarget={kpis.monthTarget}
+                                />
                               ))
                             )}
                           </tbody>
                         </table>
                       </div>
+                      {displayDailySummaries.length > 0 && (
+                        <PaginationBar
+                          page={safeDailyPage}
+                          totalItems={displayDailySummaries.length}
+                          pageSize={dailyPageSize}
+                          onPageChange={setDailyPage}
+                          onPageSizeChange={(s) => {
+                            setDailyPageSize(s);
+                            setDailyPage(1);
+                          }}
+                          unitLabel="ngày"
+                          pageSizeOptions={[15, 30, 60, 120]}
+                        />
+                      )}
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -1978,33 +2306,15 @@ export const LoggingTab = ({
 
                       {/* Product List */}
                       <div className="p-3 overflow-y-auto flex-1 divide-y divide-slate-800/60 max-h-[420px]">
-                        {(() => {
-                          const query = modelSearchQuery.trim().toUpperCase();
-                          const uniqueProducts = deduplicateProductDefinitions(products);
-                          const filtered = uniqueProducts
-                            .filter((p: any) => modelModalDivision === "ALL" || p.group === modelModalDivision)
-                            .filter((p: any) => {
-                              if (!query) return true;
-                              const modelCode = getProductModelCode(p.name, p.code).toUpperCase();
-                              const code = (p.code || "").toUpperCase();
-                              const name = (p.name || "").toUpperCase();
-                              return modelCode.includes(query) || code.includes(query) || name.includes(query);
-                            })
-                            .sort((a: any, b: any) => getProductModelCode(a.name, a.code).localeCompare(getProductModelCode(b.name, b.code)));
-
-                          if (filtered.length === 0) {
-                            return (
-                              <div className="py-8 text-center text-slate-400 text-sm">
-                                Không tìm thấy model nào phù hợp với từ khóa "{modelSearchQuery}"
-                              </div>
-                            );
-                          }
-
-                          return filtered.map((prod: any) => {
+                        {filteredModalProducts.length === 0 ? (
+                          <div className="py-8 text-center text-slate-400 text-sm">
+                            Không tìm thấy model nào phù hợp với từ khóa "{modelSearchQuery}"
+                          </div>
+                        ) : (
+                          filteredModalProducts.map((prod: any) => {
                             const modelCode = getProductModelCode(prod.name, prod.code);
-                            const isAlreadyInTable = activeFormModelItems.some((it: any) =>
-                              isSameProduct(it.productId, prod.id, products)
-                            );
+                            const prodCanonKey = getCanonicalProductKey(prod.id, products);
+                            const isAlreadyInTable = chosenProductCanonicalKeys.has(prodCanonKey);
 
                             return (
                               <div
@@ -2050,8 +2360,8 @@ export const LoggingTab = ({
                                 </div>
                               </div>
                             );
-                          });
-                        })()}
+                          })
+                        )}
                       </div>
 
                       {/* Footer */}

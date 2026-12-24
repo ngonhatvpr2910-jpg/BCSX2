@@ -2358,6 +2358,134 @@ const [isScrolled, setIsScrolled] = useState(false);
       refreshFromCloud();
     }, 150);
 
+    // Debounce / batch queues for realtime broadcast bursts (prevents cascading fetches & rerenders)
+    let isRealtimeUnmounted = false;
+    const pendingLogUpsertIds = new Set<string>();
+    const pendingLogDeleteIds = new Set<string>();
+    let pendingLogFlushTimer: ReturnType<typeof setTimeout> | null = null;
+    const tableRefreshTimers: Record<string, ReturnType<typeof setTimeout>> = {};
+    let syncSignalTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const scheduleTableRefresh = (key: string, fn: () => void | Promise<void>, delayMs = 300) => {
+      if (tableRefreshTimers[key]) {
+        clearTimeout(tableRefreshTimers[key]);
+      }
+      tableRefreshTimers[key] = setTimeout(() => {
+        delete tableRefreshTimers[key];
+        if (!isRealtimeUnmounted) {
+          Promise.resolve(fn()).catch((err) => {
+            console.warn('[Realtime] Lỗi đồng bộ batch:', key, err);
+          });
+        }
+      }, delayMs);
+    };
+
+    const applyLogsBatchToStateAndForm = (incomingList: ProductionLog[]) => {
+      if (incomingList.length === 0) return;
+      const incomingById = new Map<string, ProductionLog>();
+      for (const inc of incomingList) {
+        if (inc?.id) incomingById.set(inc.id, inc);
+      }
+      if (incomingById.size === 0) return;
+
+      setProductionLogs((prev) => {
+        const updated = prev.map((l) => {
+          const inc = incomingById.get(l.id);
+          return inc ? { ...l, ...inc } : l;
+        });
+        const existingIds = new Set(prev.map((l) => l.id));
+        const additions: ProductionLog[] = [];
+        incomingById.forEach((inc, id) => {
+          if (!existingIds.has(id)) additions.push(inc);
+        });
+        return additions.length > 0 ? [...additions, ...updated] : updated;
+      });
+
+      const currentFormDate = formDateRef.current;
+      const matchingFormLogs = incomingList.filter((inc) => inc.date === currentFormDate && inc.hourlyActuals);
+      if (matchingFormLogs.length > 0) {
+        const prodIndex = new Map<string, string>();
+        for (const p of products) {
+          prodIndex.set(p.id, p.id);
+          if (p.code) prodIndex.set(p.code, p.id);
+          if (p.name) {
+            const mc = getProductModelCode(p.name);
+            if (mc && !prodIndex.has(mc)) prodIndex.set(mc, p.id);
+          }
+        }
+        const hourlyUpdatesByProdId = new Map<string, Record<string, any>>();
+        for (const inc of matchingFormLogs) {
+          const targetProdId = prodIndex.get(inc.productId) || inc.productId;
+          hourlyUpdatesByProdId.set(targetProdId, {
+            ...(hourlyUpdatesByProdId.get(targetProdId) || {}),
+            ...inc.hourlyActuals,
+          });
+        }
+        setFormModelItems((prevItems) => {
+          let anyItemChanged = false;
+          const nextItems = prevItems.map((it) => {
+            const mergedIncoming = hourlyUpdatesByProdId.get(it.productId);
+            if (!mergedIncoming) return it;
+            const nextHourly = { ...it.hourlyActuals };
+            let changed = false;
+            const active = activeEditingCellRef.current;
+            const activeSlotNorm = active?.slotName ? String(active.slotName).replace(/\s+/g, '').toUpperCase() : '';
+            const isActiveForItem = !!(
+              active &&
+              (active.id === it.id || active.id === it.productId) &&
+              activeSlotNorm &&
+              Date.now() - active.timestamp < 15000
+            );
+            Object.entries(mergedIncoming).forEach(([slotK, slotVal]) => {
+              if (!isValidHourlySlot(slotK)) return;
+              const cleanK = String(slotK).replace(/\s+/g, '').toUpperCase();
+              if (isActiveForItem && activeSlotNorm === cleanK) return;
+              const numVal = Number(slotVal) || 0;
+              if (nextHourly[slotK] !== numVal) {
+                nextHourly[slotK] = numVal;
+                changed = true;
+              }
+            });
+            if (changed) {
+              anyItemChanged = true;
+              return { ...it, hourlyActuals: nextHourly };
+            }
+            return it;
+          });
+          return anyItemChanged ? nextItems : prevItems;
+        });
+      }
+    };
+
+    const scheduleLogQueueFlush = () => {
+      if (pendingLogFlushTimer) clearTimeout(pendingLogFlushTimer);
+      pendingLogFlushTimer = setTimeout(async () => {
+        pendingLogFlushTimer = null;
+        if (isRealtimeUnmounted) return;
+        const deleteIds = Array.from(pendingLogDeleteIds);
+        const upsertIds = Array.from(pendingLogUpsertIds);
+        pendingLogDeleteIds.clear();
+        pendingLogUpsertIds.clear();
+
+        if (deleteIds.length > 0) {
+          const delSet = new Set(deleteIds);
+          setProductionLogs((prev) => prev.filter((l) => !delSet.has(l.id)));
+        }
+        if (upsertIds.length > 0) {
+          try {
+            const freshLogs = upsertIds.length === 1
+              ? await storage.getProductionLogById(upsertIds[0]).then((r) => (r ? [r] : []))
+              : await storage.getProductionLogsByIds(upsertIds);
+            if (!isRealtimeUnmounted && freshLogs.length > 0) {
+              applyLogsBatchToStateAndForm(freshLogs);
+            }
+          } catch (err) {
+            console.warn('[Realtime] Lỗi tải batch production_logs:', err);
+          }
+        }
+      }, 250);
+    };
+
     // 1. Đăng ký Realtime đa bảng với cơ chế Update State trực tiếp từ Payload (Egress = 0 khi nhận thay đổi)
     const unsubscribe = storage.subscribeToRealtime({
       // (1) Bảng workers: Cập nhật state trực tiếp
@@ -3000,118 +3128,115 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           if (table === 'production_logs') {
             const action = extraPayload?.action;
-            const applyLogToStateAndForm = (incoming: ProductionLog) => {
-              if (!incoming?.id) return;
-              setProductionLogs((prev) => {
-                const exists = prev.some((l) => l.id === incoming.id);
-                if (exists) {
-                  return prev.map((l) => (l.id === incoming.id ? { ...l, ...incoming } : l));
-                }
-                return [incoming, ...prev];
-              });
-
-              if (incoming.date === formDateRef.current && incoming.hourlyActuals) {
-                const matchedProd = products.find(
-                  (p) => p.code === incoming.productId || (p.name && getProductModelCode(p.name) === incoming.productId) || p.id === incoming.productId
-                );
-                const targetProdId = matchedProd?.id || incoming.productId;
-                setFormModelItems((prevItems) => {
-                  const idx = prevItems.findIndex((it) => it.productId === targetProdId);
-                  if (idx === -1) return prevItems;
-                  return prevItems.map((it, i) => {
-                    if (i !== idx) return it;
-                    const nextHourly = { ...it.hourlyActuals };
-                    let changed = false;
-                    Object.entries(incoming.hourlyActuals || {}).forEach(([slotK, slotVal]) => {
-                      if (!isValidHourlySlot(slotK)) return;
-                      const cleanK = String(slotK).replace(/\s+/g, '').toUpperCase();
-                      const active = activeEditingCellRef.current;
-                      if (
-                        active &&
-                        (active.id === it.id || active.id === it.productId) &&
-                        active.slotName &&
-                        String(active.slotName).replace(/\s+/g, '').toUpperCase() === cleanK &&
-                        Date.now() - active.timestamp < 15000
-                      ) {
-                        return;
-                      }
-                      const numVal = Number(slotVal) || 0;
-                      if (nextHourly[slotK] !== numVal) {
-                        nextHourly[slotK] = numVal;
-                        changed = true;
-                      }
-                    });
-                    return changed ? { ...it, hourlyActuals: nextHourly } : it;
-                  });
-                });
-              }
-            };
-
             if (action === 'delete' && extraPayload?.id) {
               const delId = String(extraPayload.id);
-              setProductionLogs((prev) => prev.filter((l) => l.id !== delId));
+              pendingLogUpsertIds.delete(delId);
+              pendingLogDeleteIds.add(delId);
+              scheduleLogQueueFlush();
             } else if (action === 'delete_many' && Array.isArray(extraPayload?.ids)) {
-              const idSet = new Set(extraPayload.ids.map(String));
-              setProductionLogs((prev) => prev.filter((l) => !idSet.has(l.id)));
+              extraPayload.ids.forEach((rawId: any) => {
+                const delId = String(rawId);
+                pendingLogUpsertIds.delete(delId);
+                pendingLogDeleteIds.add(delId);
+              });
+              scheduleLogQueueFlush();
             } else if ((action === 'upsert' || action === 'hourly_upsert') && extraPayload?.id) {
-              const freshLog = await storage.getProductionLogById(String(extraPayload.id));
-              if (freshLog) applyLogToStateAndForm(freshLog);
+              const upId = String(extraPayload.id);
+              pendingLogDeleteIds.delete(upId);
+              pendingLogUpsertIds.add(upId);
+              scheduleLogQueueFlush();
             } else if (action === 'upsert_many' && Array.isArray(extraPayload?.ids) && extraPayload.ids.length > 0) {
-              const freshLogs = await storage.getProductionLogsByIds(extraPayload.ids.map(String));
-              freshLogs.forEach(applyLogToStateAndForm);
+              extraPayload.ids.forEach((rawId: any) => {
+                const upId = String(rawId);
+                pendingLogDeleteIds.delete(upId);
+                pendingLogUpsertIds.add(upId);
+              });
+              scheduleLogQueueFlush();
             } else {
-              const freshLogs = await storage.getProductionLogs();
-              if (freshLogs && freshLogs.length > 0) setProductionLogs(freshLogs);
+              scheduleTableRefresh('production_logs_full', async () => {
+                const freshLogs = await storage.getProductionLogs();
+                if (!isRealtimeUnmounted && freshLogs && freshLogs.length > 0) setProductionLogs(freshLogs);
+              }, 350);
             }
           } else if (table === 'monthly_plan') {
             if (extraPayload?.data) {
               setMonthlyPlan(extraPayload.data);
             } else {
-              const fresh = await storage.getMonthlyPlan();
-              if (fresh && Object.keys(fresh).length > 0) setMonthlyPlan(fresh);
+              scheduleTableRefresh('monthly_plan', async () => {
+                const fresh = await storage.getMonthlyPlan();
+                if (!isRealtimeUnmounted && fresh && Object.keys(fresh).length > 0) setMonthlyPlan(fresh);
+              });
             }
           } else if (table === 'monthly_targets') {
             if (extraPayload?.data) {
               setMonthlyTargets(extraPayload.data);
             } else {
-              const fresh = await storage.getMonthlyTargets();
-              if (fresh && Object.keys(fresh).length > 0) setMonthlyTargets(fresh);
+              scheduleTableRefresh('monthly_targets', async () => {
+                const fresh = await storage.getMonthlyTargets();
+                if (!isRealtimeUnmounted && fresh && Object.keys(fresh).length > 0) setMonthlyTargets(fresh);
+              });
             }
           } else if (table === 'monthly_metrics') {
             if (extraPayload?.year && extraPayload?.data) {
               if (extraPayload.year === 2025) setMetrics2025(extraPayload.data);
               if (extraPayload.year === 2026) setMetrics2026(extraPayload.data);
             } else {
-              const [m25, m26] = await Promise.all([
-                storage.getMonthlyMetrics(2025),
-                storage.getMonthlyMetrics(2026),
-              ]);
-              if (m25 && m25.length > 0) setMetrics2025(m25);
-              if (m26 && m26.length > 0) setMetrics2026(m26);
+              scheduleTableRefresh('monthly_metrics', async () => {
+                const [m25, m26] = await Promise.all([
+                  storage.getMonthlyMetrics(2025),
+                  storage.getMonthlyMetrics(2026),
+                ]);
+                if (!isRealtimeUnmounted) {
+                  if (m25 && m25.length > 0) setMetrics2025(m25);
+                  if (m26 && m26.length > 0) setMetrics2026(m26);
+                }
+              });
             }
           } else if (table === 'scanned_imeis' || extraPayload?.subType === 'scanned_imeis') {
             const senderTs = extraPayload?.timestamp || Date.now();
             if (senderTs >= lastScannedImeisActionTimeRef.current) {
               lastScannedImeisActionTimeRef.current = senderTs;
               isRemoteSyncRef.current = true;
-              const incoming = extraPayload?.data !== undefined ? extraPayload.data : (await storage.getScannedImeis());
-              const records = Array.isArray(incoming) ? incoming : [];
-              setScannedImeis(records);
-              localStorage.setItem('sunhouse_scanned_imeis', JSON.stringify(records));
-              localStorage.setItem('sunhouse_scanned_imeis_ts', String(senderTs));
-              setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+              if (extraPayload?.data !== undefined) {
+                const records = Array.isArray(extraPayload.data) ? extraPayload.data : [];
+                setScannedImeis(records);
+                localStorage.setItem('sunhouse_scanned_imeis', JSON.stringify(records));
+                localStorage.setItem('sunhouse_scanned_imeis_ts', String(senderTs));
+                setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+              } else {
+                scheduleTableRefresh('scanned_imeis', async () => {
+                  const incoming = await storage.getScannedImeis();
+                  if (isRealtimeUnmounted) return;
+                  const records = Array.isArray(incoming) ? incoming : [];
+                  setScannedImeis(records);
+                  localStorage.setItem('sunhouse_scanned_imeis', JSON.stringify(records));
+                  localStorage.setItem('sunhouse_scanned_imeis_ts', String(senderTs));
+                  setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+                });
+              }
             }
           } else if (table === 'declared_imeis' || extraPayload?.subType === 'declared_imeis') {
             const senderTs = extraPayload?.timestamp || Date.now();
             if (senderTs >= lastDeclaredImeisActionTimeRef.current) {
               lastDeclaredImeisActionTimeRef.current = senderTs;
               isRemoteSyncRef.current = true;
-              const incoming = extraPayload?.data !== undefined ? extraPayload.data : (await storage.getDeclaredImeis());
-              const records = Array.isArray(incoming) ? incoming : [];
-              setDeclaredImeis(records);
-              localStorage.setItem('sunhouse_declared_imeis', JSON.stringify(records));
-              localStorage.setItem('sunhouse_declared_imeis_ts', String(senderTs));
-              setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+              if (extraPayload?.data !== undefined) {
+                const records = Array.isArray(extraPayload.data) ? extraPayload.data : [];
+                setDeclaredImeis(records);
+                localStorage.setItem('sunhouse_declared_imeis', JSON.stringify(records));
+                localStorage.setItem('sunhouse_declared_imeis_ts', String(senderTs));
+                setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+              } else {
+                scheduleTableRefresh('declared_imeis', async () => {
+                  const incoming = await storage.getDeclaredImeis();
+                  if (isRealtimeUnmounted) return;
+                  const records = Array.isArray(incoming) ? incoming : [];
+                  setDeclaredImeis(records);
+                  localStorage.setItem('sunhouse_declared_imeis', JSON.stringify(records));
+                  localStorage.setItem('sunhouse_declared_imeis_ts', String(senderTs));
+                  setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+                });
+              }
             }
           } else if (table === 'daily_reports') {
             if (extraPayload?.subType === 'form_draft') {
@@ -3127,63 +3252,82 @@ const [isScrolled, setIsScrolled] = useState(false);
               }
               return;
             }
-            // Khi nhận broadcast cập nhật báo cáo ngày, tải lại dữ liệu mới nhất
-            const allDaily = await storage.getAllDailyReports();
-            if (allDaily.gas && allDaily.gas.length > 0) setGasDailyReports(allDaily.gas);
-            if (allDaily.assembly && allDaily.assembly.length > 0) setAssemblyDailyReports(allDaily.assembly);
-            if (Array.isArray(allDaily.declaredImeis)) {
-              const cloudTs = allDaily.declaredImeisUpdatedAt ? new Date(allDaily.declaredImeisUpdatedAt).getTime() : 0;
-              if (cloudTs >= lastDeclaredImeisActionTimeRef.current) {
-                lastDeclaredImeisActionTimeRef.current = cloudTs;
-                isRemoteSyncRef.current = true;
-                setDeclaredImeis(allDaily.declaredImeis);
-                localStorage.setItem('sunhouse_declared_imeis', JSON.stringify(allDaily.declaredImeis));
-                localStorage.setItem('sunhouse_declared_imeis_ts', String(cloudTs));
-                setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+            // Gộp các broadcast cập nhật daily_reports dồn dập thành 1 lần tải
+            scheduleTableRefresh('daily_reports', async () => {
+              const allDaily = await storage.getAllDailyReports();
+              if (isRealtimeUnmounted) return;
+              if (allDaily.gas && allDaily.gas.length > 0) setGasDailyReports(allDaily.gas);
+              if (allDaily.assembly && allDaily.assembly.length > 0) setAssemblyDailyReports(allDaily.assembly);
+              if (Array.isArray(allDaily.declaredImeis)) {
+                const cloudTs = allDaily.declaredImeisUpdatedAt ? new Date(allDaily.declaredImeisUpdatedAt).getTime() : 0;
+                if (cloudTs >= lastDeclaredImeisActionTimeRef.current) {
+                  lastDeclaredImeisActionTimeRef.current = cloudTs;
+                  isRemoteSyncRef.current = true;
+                  setDeclaredImeis(allDaily.declaredImeis);
+                  localStorage.setItem('sunhouse_declared_imeis', JSON.stringify(allDaily.declaredImeis));
+                  localStorage.setItem('sunhouse_declared_imeis_ts', String(cloudTs));
+                  setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+                }
               }
-            }
-            if (Array.isArray(allDaily.scannedImeis)) {
-              const cloudTs = allDaily.scannedImeisUpdatedAt ? new Date(allDaily.scannedImeisUpdatedAt).getTime() : 0;
-              if (cloudTs >= lastScannedImeisActionTimeRef.current) {
-                lastScannedImeisActionTimeRef.current = cloudTs;
-                isRemoteSyncRef.current = true;
-                setScannedImeis(allDaily.scannedImeis);
-                localStorage.setItem('sunhouse_scanned_imeis', JSON.stringify(allDaily.scannedImeis));
-                localStorage.setItem('sunhouse_scanned_imeis_ts', String(cloudTs));
-                setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+              if (Array.isArray(allDaily.scannedImeis)) {
+                const cloudTs = allDaily.scannedImeisUpdatedAt ? new Date(allDaily.scannedImeisUpdatedAt).getTime() : 0;
+                if (cloudTs >= lastScannedImeisActionTimeRef.current) {
+                  lastScannedImeisActionTimeRef.current = cloudTs;
+                  isRemoteSyncRef.current = true;
+                  setScannedImeis(allDaily.scannedImeis);
+                  localStorage.setItem('sunhouse_scanned_imeis', JSON.stringify(allDaily.scannedImeis));
+                  localStorage.setItem('sunhouse_scanned_imeis_ts', String(cloudTs));
+                  setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
+                }
               }
-            }
-            if (allDaily.monthlyScrap && allDaily.monthlyScrap.length > 0) setMonthlyScrap(allDaily.monthlyScrap);
-            if (allDaily.weeklyScrap && allDaily.weeklyScrap.length > 0) setWeeklyScrap(allDaily.weeklyScrap);
-            if (allDaily.weeklyDclr && allDaily.weeklyDclr.length > 0) setWeeklyDclrError(allDaily.weeklyDclr);
-            if (allDaily.monthlyDclr && allDaily.monthlyDclr.length > 0) setMonthlyDclrError(allDaily.monthlyDclr);
+              if (allDaily.monthlyScrap && allDaily.monthlyScrap.length > 0) setMonthlyScrap(allDaily.monthlyScrap);
+              if (allDaily.weeklyScrap && allDaily.weeklyScrap.length > 0) setWeeklyScrap(allDaily.weeklyScrap);
+              if (allDaily.weeklyDclr && allDaily.weeklyDclr.length > 0) setWeeklyDclrError(allDaily.weeklyDclr);
+              if (allDaily.monthlyDclr && allDaily.monthlyDclr.length > 0) setMonthlyDclrError(allDaily.monthlyDclr);
+            }, 350);
           } else if (table === 'workers') {
             if (extraPayload?.action === 'delete' && extraPayload?.id) {
               const delId = String(extraPayload.id);
               setWorkers((prev) => prev.filter((w) => w.id !== delId));
             } else {
-              const freshWorkers = await storage.getWorkers();
-              if (freshWorkers && freshWorkers.length > 0) setWorkers(freshWorkers);
+              scheduleTableRefresh('workers', async () => {
+                const freshWorkers = await storage.getWorkers();
+                if (!isRealtimeUnmounted && freshWorkers && freshWorkers.length > 0) setWorkers(freshWorkers);
+              });
             }
           } else if (table === 'products') {
-            const freshProducts = await storage.getProducts();
-            if (freshProducts && freshProducts.length > 0) setProducts(freshProducts);
+            scheduleTableRefresh('products', async () => {
+              const freshProducts = await storage.getProducts();
+              if (!isRealtimeUnmounted && freshProducts && freshProducts.length > 0) setProducts(freshProducts);
+            });
           } else if (table === 'attendance_records') {
-            const freshAtt = await storage.getAttendanceLogs(1000);
-            if (freshAtt && freshAtt.length > 0) setAttendanceLogs(freshAtt);
+            scheduleTableRefresh('attendance_records', async () => {
+              const freshAtt = await storage.getAttendanceLogs(1000);
+              if (!isRealtimeUnmounted && freshAtt && freshAtt.length > 0) setAttendanceLogs(freshAtt);
+            });
           }
         } catch (err) {
           console.warn('[Realtime] Lỗi đồng bộ bảng từ broadcast:', table, err);
         }
       },
       onSyncSignal: () => {
-        console.info('[Realtime] Nhận tín hiệu làm mới toàn hệ thống từ máy khác. Đang tự động đồng bộ...');
-        refreshFromCloud();
+        if (syncSignalTimer) clearTimeout(syncSignalTimer);
+        syncSignalTimer = setTimeout(() => {
+          syncSignalTimer = null;
+          if (!isRealtimeUnmounted) {
+            console.info('[Realtime] Nhận tín hiệu làm mới toàn hệ thống từ máy khác. Đang tự động đồng bộ...');
+            refreshFromCloud();
+          }
+        }, 400);
       },
     });
 
     return () => {
+      isRealtimeUnmounted = true;
       clearTimeout(startupSyncTimer);
+      if (pendingLogFlushTimer) clearTimeout(pendingLogFlushTimer);
+      if (syncSignalTimer) clearTimeout(syncSignalTimer);
+      Object.values(tableRefreshTimers).forEach((t) => clearTimeout(t));
       unsubscribe();
     };
   }, [refreshFromCloud]);
@@ -5282,52 +5426,52 @@ const [isScrolled, setIsScrolled] = useState(false);
 
 
   const formHourlyChartData = useMemo(() => {
+    const productById = new Map<string, ProductDefinition>();
+    for (const p of products) {
+      if (p?.id) productById.set(p.id, p);
+    }
+    const fallbackProduct = products[0];
+    const itemMetas = formModelItems.map((item) => {
+      const p = productById.get(item.productId) || fallbackProduct;
+      if (!p) return null;
+      let bucket: 'RO' | 'RMA' | 'BG' | 'OTHER' = 'OTHER';
+      if (p.group === "RMA") {
+        bucket = 'RMA';
+      } else if (p.group === "MLN") {
+        const isRMA = p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma");
+        bucket = isRMA ? 'RMA' : 'RO';
+      } else if (p.group === "BG") {
+        bucket = 'BG';
+      }
+      return { hourlyActuals: item.hourlyActuals, factor: p.factor, bucket };
+    });
+
+    const hourlyStd = INDUSTRIAL_STANDARDS.standardQtyPerManday / 8;
+
     return formSlots.map(slot => {
       let sumEqRO = 0;
       let sumEqRMA = 0;
       let sumEqBG = 0;
-      formModelItems.forEach(item => {
-        const p = products.find(x => x.id === item.productId) || products[0];
-        if (!p) return;
-        if (p.group === "RMA") {
-          sumEqRMA += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-        } else if (p.group === "MLN") {
-          const isRMA = p.name.toLowerCase().includes("rma") || p.code.toLowerCase().includes("rma") || p.id.toLowerCase().includes("rma");
-          if (isRMA) {
-            sumEqRMA += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-          } else {
-            sumEqRO += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-          }
-        } else if (p.group === "BG") {
-          sumEqBG += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
-        }
-      });
+      for (let i = 0; i < itemMetas.length; i++) {
+        const m = itemMetas[i];
+        if (!m) continue;
+        const eq = Math.round((m.hourlyActuals[slot] || 0) * m.factor);
+        if (m.bucket === 'RMA') sumEqRMA += eq;
+        else if (m.bucket === 'RO') sumEqRO += eq;
+        else if (m.bucket === 'BG') sumEqBG += eq;
+      }
 
       const workersRO = (formOfficialWorkersRO[slot] || 0) + (formSeasonalWorkersRO[slot] || 0);
       const workersRMA = (formOfficialWorkersRMA[slot] || 0) + (formSeasonalWorkersRMA[slot] || 0);
       const workersBG = (formOfficialWorkersBG[slot] || 0) + (formSeasonalWorkersBG[slot] || 0);
 
-      let prodPctRO = 0;
-      if (workersRO > 0) {
-        prodPctRO = Number(((sumEqRO / (workersRO * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-      }
-      
-      let prodPctRMA = 0;
-      if (workersRMA > 0) {
-        prodPctRMA = Number(((sumEqRMA / (workersRMA * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-      }
-
-      let prodPctBG = 0;
-      if (workersBG > 0) {
-        prodPctBG = Number(((sumEqBG / (workersBG * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-      }
+      const prodPctRO = workersRO > 0 ? Number(((sumEqRO / (workersRO * hourlyStd)) * 100).toFixed(1)) : 0;
+      const prodPctRMA = workersRMA > 0 ? Number(((sumEqRMA / (workersRMA * hourlyStd)) * 100).toFixed(1)) : 0;
+      const prodPctBG = workersBG > 0 ? Number(((sumEqBG / (workersBG * hourlyStd)) * 100).toFixed(1)) : 0;
 
       const totalWorkers = workersRO + workersRMA + workersBG;
       const totalEq = sumEqRO + sumEqRMA + sumEqBG;
-      let prodPctDCLR = 0;
-      if (totalWorkers > 0) {
-        prodPctDCLR = Number(((totalEq / (totalWorkers * (INDUSTRIAL_STANDARDS.standardQtyPerManday / 8))) * 100).toFixed(1));
-      }
+      const prodPctDCLR = totalWorkers > 0 ? Number(((totalEq / (totalWorkers * hourlyStd)) * 100).toFixed(1)) : 0;
 
       return {
         slot,
