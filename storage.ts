@@ -2383,6 +2383,77 @@ export function isDraftFromPastDay(draftDate?: string): boolean {
   return draftDate < todayStr;
 }
 
+export function getFormDraftTimestamp(
+  draft?: Partial<FormDraftData> | null,
+  fallbackIso?: string | null
+): number {
+  const candidates = [draft?.updatedAt, fallbackIso];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const ts = Date.parse(String(raw));
+    if (Number.isFinite(ts) && ts > 0) return ts;
+  }
+  return 0;
+}
+
+const DIRTY_DRAFTS_STORAGE_KEY = 'sunhouse_dirty_form_drafts';
+
+function readDirtyDraftMap(): Record<string, number> {
+  return getLocal<Record<string, number>>(DIRTY_DRAFTS_STORAGE_KEY, {}) || {};
+}
+
+function writeDirtyDraftMap(map: Record<string, number>): void {
+  setLocal(DIRTY_DRAFTS_STORAGE_KEY, map);
+}
+
+export function markFormDraftDirty(date: string, shift: string, ts?: number): void {
+  if (!date || !shift) return;
+  const key = `${date}_${shift}`;
+  const map = readDirtyDraftMap();
+  const nextTs = ts && Number.isFinite(ts) && ts > 0 ? ts : Date.now();
+  map[key] = Math.max(map[key] || 0, nextTs);
+  writeDirtyDraftMap(map);
+}
+
+export function clearFormDraftDirty(date: string, shift: string, upToTs?: number): void {
+  if (!date || !shift) return;
+  const key = `${date}_${shift}`;
+  const map = readDirtyDraftMap();
+  if (!(key in map)) return;
+  if (upToTs !== undefined && map[key] > upToTs) return;
+  delete map[key];
+  writeDirtyDraftMap(map);
+}
+
+export function isFormDraftDirty(date: string, shift: string): boolean {
+  if (!date || !shift) return false;
+  const key = `${date}_${shift}`;
+  const map = readDirtyDraftMap();
+  return Boolean(map[key] && map[key] > 0);
+}
+
+export function getFormDraftDirtyTimestamp(date: string, shift: string): number {
+  if (!date || !shift) return 0;
+  const key = `${date}_${shift}`;
+  const map = readDirtyDraftMap();
+  return map[key] || 0;
+}
+
+export function getLocalFormDraft(date: string, shift: string): FormDraftData | null {
+  if (!date || !shift) return null;
+  if (isDraftFromPastDay(date)) {
+    clearFormDraft(date, shift);
+    return null;
+  }
+  const localKey = `sunhouse_draft_${date}_${shift}`;
+  const localData = getLocal<FormDraftData | null>(localKey, null);
+  if (localData && isDraftFromPastDay(localData.date)) {
+    clearFormDraft(date, shift);
+    return null;
+  }
+  return localData;
+}
+
 export async function getFormDraft(date: string, shift: string): Promise<FormDraftData | null> {
   // Nếu ngày của bản nháp nhỏ hơn ngày hôm nay (dữ liệu ca hôm trước không được ghi nhận), tự động xóa bỏ
   if (isDraftFromPastDay(date)) {
@@ -2391,12 +2462,9 @@ export async function getFormDraft(date: string, shift: string): Promise<FormDra
   }
 
   const localKey = `sunhouse_draft_${date}_${shift}`;
-  const localData = getLocal<FormDraftData | null>(localKey, null);
-
-  if (localData && isDraftFromPastDay(localData.date)) {
-    clearFormDraft(date, shift);
-    return null;
-  }
+  const localData = getLocalFormDraft(date, shift);
+  const localTs = getFormDraftTimestamp(localData);
+  const localDirty = isFormDraftDirty(date, shift);
 
   if (supabase && isSupabaseConfigured) {
     try {
@@ -2405,7 +2473,7 @@ export async function getFormDraft(date: string, shift: string): Promise<FormDra
         (signal) =>
           supabase!
             .from('daily_reports')
-            .select('report_data')
+            .select('report_data, updated_at')
             .eq('id', draftId)
             .abortSignal(signal)
             .maybeSingle(),
@@ -2413,12 +2481,24 @@ export async function getFormDraft(date: string, shift: string): Promise<FormDra
       );
 
       if (!error && data?.report_data) {
-        const cloudDraft = data.report_data as FormDraftData;
-        if (cloudDraft && isDraftFromPastDay(cloudDraft.date)) {
+        const rawCloud = data.report_data as FormDraftData;
+        if (rawCloud && isDraftFromPastDay(rawCloud.date)) {
           clearFormDraft(date, shift);
           return null;
         }
-        setLocal(localKey, data.report_data);
+        const cloudTs = getFormDraftTimestamp(rawCloud, data.updated_at);
+        const cloudDraft: FormDraftData = rawCloud.updatedAt
+          ? rawCloud
+          : { ...rawCloud, updatedAt: data.updated_at || new Date().toISOString() };
+
+        // Chỉ giữ bản nháp local khi người dùng thực sự vừa chỉnh sửa cục bộ (dirty) và local mới hơn Supabase
+        if (localData && localDirty && localTs > cloudTs) {
+          return localData;
+        }
+
+        // Nếu bản Cloud mới hơn hoặc local không có chỉnh sửa chưa lưu, cập nhật cache local theo Cloud
+        setLocal(localKey, cloudDraft);
+        clearFormDraftDirty(date, shift, cloudTs);
         return cloudDraft;
       }
     } catch (err) {
@@ -2429,14 +2509,26 @@ export async function getFormDraft(date: string, shift: string): Promise<FormDra
 }
 
 export async function saveFormDraft(draft: FormDraftData): Promise<void> {
-  draft.senderId = draft.senderId || CLIENT_SESSION_ID;
-  const localKey = `sunhouse_draft_${draft.date}_${draft.shift}`;
-  setLocal(localKey, draft);
-  setLocal('sunhouse_last_active_form_draft', draft);
+  const nowIso = new Date().toISOString();
+  const normalizedDraft: FormDraftData = {
+    ...draft,
+    senderId: draft.senderId || CLIENT_SESSION_ID,
+    updatedAt: draft.updatedAt || nowIso,
+  };
+  const localKey = `sunhouse_draft_${normalizedDraft.date}_${normalizedDraft.shift}`;
+  const existingLocal = getLocal<FormDraftData | null>(localKey, null);
+  const existingTs = getFormDraftTimestamp(existingLocal);
+  const nextTs = getFormDraftTimestamp(normalizedDraft, nowIso);
+
+  if (nextTs >= existingTs) {
+    setLocal(localKey, normalizedDraft);
+    setLocal('sunhouse_last_active_form_draft', normalizedDraft);
+  }
+  markFormDraftDirty(normalizedDraft.date, normalizedDraft.shift, nextTs);
 
   if (supabase && isSupabaseConfigured) {
     try {
-      const draftId = `draft_${draft.date || ''}_${(draft.shift || '').replace(/[^a-zA-Z0-9]/g, '_')}`;
+      const draftId = `draft_${normalizedDraft.date || ''}_${(normalizedDraft.shift || '').replace(/[^a-zA-Z0-9]/g, '_')}`;
       const { error } = await withTimeout<any>(
         (signal) =>
           supabase!
@@ -2444,14 +2536,18 @@ export async function saveFormDraft(draft: FormDraftData): Promise<void> {
             .upsert({
               id: draftId,
               report_type: 'form_draft',
-              report_data: draft,
-              updated_at: new Date().toISOString(),
+              report_data: normalizedDraft,
+              updated_at: normalizedDraft.updatedAt,
             })
             .abortSignal(signal),
         8000
       );
-      if (error) console.warn('[storage] Lưu form draft lên Supabase:', error.message || error);
-      broadcastTableUpdate('daily_reports', { subType: 'form_draft', draftId, data: draft, senderId: CLIENT_SESSION_ID, timestamp: Date.now() });
+      if (error) {
+        console.warn('[storage] Lưu form draft lên Supabase:', error.message || error);
+      } else {
+        clearFormDraftDirty(normalizedDraft.date, normalizedDraft.shift, nextTs);
+      }
+      broadcastTableUpdate('daily_reports', { subType: 'form_draft', draftId, data: normalizedDraft, senderId: CLIENT_SESSION_ID, timestamp: Date.now() });
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi lưu form draft:', err?.message || err);
     }

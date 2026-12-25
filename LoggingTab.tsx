@@ -150,25 +150,38 @@ const LoggingFormModelRow = React.memo(({
       <td className="py-0.5 px-1 sticky left-0 bg-slate-950/95 z-10 text-left border-r border-slate-800 min-w-[130px] w-[130px] shadow-sm">
         <div className="flex gap-1 items-center w-full">
           <span className="text-slate-500 font-bold ml-1 shrink-0 select-none whitespace-nowrap">{idx + 1}.</span>
-          <select
-            value={item.productId}
-            onChange={(e) => onUpdateItem(item.id, { productId: e.target.value })}
-            className="w-full bg-transparent border-0 text-white font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono"
-          >
-            {availableProductsList.map((prod: any) => {
-              const isChosenElsewhere = item.productId !== prod.id && chosenProductIds.has(prod.id);
-              return (
-                <option
-                  key={prod.id}
-                  value={prod.id}
-                  disabled={isChosenElsewhere}
-                  className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
-                >
-                  {getProductModelCode(prod.name)} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
-                </option>
-              );
-            })}
-          </select>
+          {(() => {
+            const hasDirectMatch = availableProductsList.some((prod: any) => prod.id === item.productId);
+            const hasDefMatch = Boolean(prodDef?.id && availableProductsList.some((prod: any) => prod.id === prodDef.id));
+            const selectedValue = hasDirectMatch ? item.productId : (hasDefMatch ? prodDef.id : item.productId);
+            const fallbackLabel = getProductModelCode(prodDef?.name || item.productId, prodDef?.code || item.productId) || prodDef?.code || item.productId;
+            return (
+              <select
+                value={selectedValue}
+                onChange={(e) => onUpdateItem(item.id, { productId: e.target.value })}
+                className="w-full bg-transparent border-0 text-white font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono"
+              >
+                {!hasDirectMatch && !hasDefMatch && (
+                  <option key={`fallback-${item.productId}`} value={item.productId} className="bg-slate-900 text-amber-300">
+                    {fallbackLabel}
+                  </option>
+                )}
+                {availableProductsList.map((prod: any) => {
+                  const isChosenElsewhere = selectedValue !== prod.id && chosenProductIds.has(prod.id);
+                  return (
+                    <option
+                      key={prod.id}
+                      value={prod.id}
+                      disabled={isChosenElsewhere}
+                      className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
+                    >
+                      {getProductModelCode(prod.name, prod.code)} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
+                    </option>
+                  );
+                })}
+              </select>
+            );
+          })()}
         </div>
       </td>
 
@@ -702,13 +715,19 @@ export const LoggingTab = ({
 
     const resolveMeta = (productId: string) => {
       const ck = getCanonicalProductKey(productId, pool);
-      const prod =
+      const matched =
         byId.get(productId) ||
         (ck ? byCanonical.get(ck) : undefined) ||
         byIdFallback.get(productId) ||
         (ck ? byCanonicalFallback.get(ck) : undefined) ||
-        safeProducts[0] ||
         null;
+      const prod = matched || {
+        id: productId,
+        code: productId,
+        name: getProductModelCode(productId) || productId,
+        group: filterDivision === "ALL" ? "MLN" : filterDivision,
+        factor: 1,
+      };
       const inProductsOnly =
         byId.get(productId) ||
         (ck ? byCanonical.get(ck) : undefined) ||
@@ -733,7 +752,7 @@ export const LoggingTab = ({
       }
       return cached;
     };
-  }, [products]);
+  }, [products, filterDivision]);
 
   const activeFormModelItems = useMemo(() => {
     return deduplicateFormModelItems(formModelItems || [], products || []);

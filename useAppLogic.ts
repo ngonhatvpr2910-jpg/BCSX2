@@ -1597,33 +1597,311 @@ const [isScrolled, setIsScrolled] = useState(false);
   const formDateRef = useRef(formDate);
   const formShiftRef = useRef(formShift);
   const formModelItemsRef = useRef(formModelItems);
+  const productsRef = useRef(products);
   formDateRef.current = formDate;
   formShiftRef.current = formShift;
   formModelItemsRef.current = formModelItems;
+  productsRef.current = products;
   const isSyncingFromExternalRef = useRef(false);
+  const syncExternalResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastLoadedDateShiftRef = useRef<string>("");
-  const activeEditingCellRef = useRef<{ id: string; slotName: string; timestamp: number } | null>(null);
+  const lastLocalDraftTsByKeyRef = useRef<Record<string, number>>({});
+  const localDirtyKeysRef = useRef<Set<string>>(new Set());
+  const draftLoadRequestIdRef = useRef(0);
+  const activeEditingCellRef = useRef<{ id: string; slotName: string; timestamp: number; dateShiftKey?: string } | null>(null);
   const broadcastDebounceRef = useRef<any>(null);
   const monthlyPlanRef = useRef(monthlyPlan);
   monthlyPlanRef.current = monthlyPlan;
   const lastFetchedDateDeptRef = useRef<string>("");
 
+  const beginExternalSync = useCallback((durationMs = 200) => {
+    isSyncingFromExternalRef.current = true;
+    if (syncExternalResetTimerRef.current) {
+      clearTimeout(syncExternalResetTimerRef.current);
+    }
+    syncExternalResetTimerRef.current = setTimeout(() => {
+      syncExternalResetTimerRef.current = null;
+      isSyncingFromExternalRef.current = false;
+    }, durationMs);
+  }, []);
+
+  const markLocalDraftDirty = useCallback((date: string, shift: string, updatedAtIso?: string) => {
+    if (!date || !shift) return;
+    const key = `${date}_${shift}`;
+    const parsedTs = updatedAtIso ? Date.parse(updatedAtIso) : NaN;
+    const ts = Number.isFinite(parsedTs) && parsedTs > 0 ? parsedTs : Date.now();
+    lastLocalDraftTsByKeyRef.current[key] = Math.max(lastLocalDraftTsByKeyRef.current[key] || 0, ts);
+    localDirtyKeysRef.current.add(key);
+    storage.markFormDraftDirty(date, shift, ts);
+  }, []);
+
+  const getLocalDraftTimestamp = useCallback((date: string, shift: string): number => {
+    if (!date || !shift) return 0;
+    const key = `${date}_${shift}`;
+    const memTs = lastLocalDraftTsByKeyRef.current[key] || 0;
+    const storedTs = storage.getFormDraftTimestamp(storage.getLocalFormDraft(date, shift));
+    return Math.max(memTs, storedTs);
+  }, []);
+
+  const applyIncomingDraftSafely = useCallback((
+    incomingDraft: Partial<storage.FormDraftData> | null | undefined,
+    options?: {
+      allowEqualTs?: boolean;
+      saveToLocal?: boolean;
+      replaceItems?: boolean;
+      forceIfNotDirty?: boolean;
+      targetDate?: string;
+      targetShift?: string;
+    }
+  ): boolean => {
+    if (!incomingDraft) return false;
+    const draftDate = String(incomingDraft.date || options?.targetDate || '').trim();
+    const draftShift = String(incomingDraft.shift || options?.targetShift || '').trim();
+    if (!draftDate || !draftShift) return false;
+    if (storage.isDraftFromPastDay(draftDate)) return false;
+
+    const key = `${draftDate}_${draftShift}`;
+    const incomingTs = storage.getFormDraftTimestamp(incomingDraft);
+    const localTs = getLocalDraftTimestamp(draftDate, draftShift);
+    const isLocalDirty = localDirtyKeysRef.current.has(key) || storage.isFormDraftDirty(draftDate, draftShift);
+
+    // Chỉ chặn bản Cloud/incoming khi local thực sự có chỉnh sửa mới hơn (hoặc forceIfNotDirty tắt)
+    const shouldCheckLocalTs = isLocalDirty || !options?.forceIfNotDirty;
+    if (shouldCheckLocalTs) {
+      if (localTs > 0 && incomingTs > 0 && localTs > incomingTs) return false;
+      if (!options?.allowEqualTs && localTs > 0 && incomingTs > 0 && incomingTs <= localTs) return false;
+    }
+
+    const currentProducts = productsRef.current;
+    const localKey = `sunhouse_draft_${draftDate}_${draftShift}`;
+    const isCurrentForm =
+      draftDate === String(formDateRef.current || '').trim() &&
+      draftShift.replace(/\s+/g, '').toUpperCase() === String(formShiftRef.current || '').replace(/\s+/g, '').toUpperCase();
+
+    if (options?.saveToLocal !== false && incomingDraft.items && Array.isArray(incomingDraft.items)) {
+      try {
+        const existingLocal = storage.getLocalFormDraft(draftDate, draftShift);
+        const existingTs = storage.getFormDraftTimestamp(existingLocal);
+        if (!isLocalDirty || incomingTs >= existingTs || !existingLocal) {
+          const toStore = incomingDraft.updatedAt
+            ? incomingDraft
+            : { ...incomingDraft, updatedAt: new Date(incomingTs || Date.now()).toISOString() };
+          localStorage.setItem(localKey, JSON.stringify(toStore));
+          if (isCurrentForm) {
+            localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(toStore));
+          }
+          if (incomingTs > 0) {
+            lastLocalDraftTsByKeyRef.current[key] = Math.max(
+              isLocalDirty ? (lastLocalDraftTsByKeyRef.current[key] || 0) : 0,
+              incomingTs
+            );
+          }
+          if (!isLocalDirty || incomingTs >= existingTs) {
+            localDirtyKeysRef.current.delete(key);
+            storage.clearFormDraftDirty(draftDate, draftShift, incomingTs || undefined);
+          }
+        }
+      } catch (e) {}
+    }
+
+    if (!isCurrentForm) return false;
+
+    const active = activeEditingCellRef.current;
+    const isActiveForCurrent = Boolean(
+      active &&
+      Date.now() - active.timestamp < 15000 &&
+      (!active.dateShiftKey || active.dateShiftKey === key)
+    );
+
+    beginExternalSync(250);
+
+    if (Array.isArray(incomingDraft.items)) {
+      const cleanItems = (incomingDraft.items as FormModelItem[]).map((it) => {
+        const cleanHourly: Record<string, number> = {};
+        Object.entries(it.hourlyActuals || {}).forEach(([k, v]) => {
+          if (isValidHourlySlot(k)) cleanHourly[k] = Number(v) || 0;
+        });
+        return {
+          ...it,
+          id: it.id || `item_${it.productId}`,
+          hourlyActuals: cleanHourly,
+        };
+      });
+
+      setFormModelItems((prev) => {
+        const mergedList = cleanItems.map((incoming) => {
+          const localItem = prev.find(
+            (li) => isSameProduct(li.productId, incoming.productId, currentProducts) || li.id === incoming.id
+          );
+          if (!localItem) return incoming;
+
+          const isSameActiveItem =
+            isActiveForCurrent &&
+            active &&
+            (active.id === localItem.id || isSameProduct(active.id, localItem.productId, currentProducts));
+
+          const mergedHourly = { ...incoming.hourlyActuals };
+          let mergedDailyPlan = incoming.dailyPlan !== undefined ? incoming.dailyPlan : localItem.dailyPlan;
+          let mergedProductId = incoming.productId;
+
+          if (isSameActiveItem && active) {
+            if (active.slotName === '__model_select') {
+              mergedProductId = localItem.productId;
+              mergedDailyPlan = localItem.dailyPlan;
+              return { ...localItem, ...incoming, productId: mergedProductId, dailyPlan: mergedDailyPlan, hourlyActuals: localItem.hourlyActuals };
+            } else if (active.slotName === '__daily_plan') {
+              mergedDailyPlan = localItem.dailyPlan;
+            } else if (!active.slotName.startsWith('__')) {
+              const activeParsed = parseSlotRange(active.slotName);
+              const activeCanonical = activeParsed ? activeParsed.canonical : active.slotName;
+              const localActiveKey = Object.keys(localItem.hourlyActuals || {}).find(
+                (k) =>
+                  k === active.slotName ||
+                  k === activeCanonical ||
+                  areSlotsOverlapping(k, activeCanonical) ||
+                  k.toLowerCase().trim() === activeCanonical.toLowerCase().trim()
+              );
+              // Xóa các key trùng lặp của ô đang nhập rồi giữ nguyên giá trị local
+              Object.keys(mergedHourly).forEach((k) => {
+                if (
+                  k === active.slotName ||
+                  k === activeCanonical ||
+                  areSlotsOverlapping(k, activeCanonical) ||
+                  k.toLowerCase().trim() === activeCanonical.toLowerCase().trim()
+                ) {
+                  delete mergedHourly[k];
+                }
+              });
+              if (localActiveKey !== undefined && localItem.hourlyActuals[localActiveKey] !== undefined) {
+                mergedHourly[localActiveKey] = localItem.hourlyActuals[localActiveKey];
+              }
+            }
+          }
+
+          return {
+            ...localItem,
+            ...incoming,
+            productId: mergedProductId,
+            dailyPlan: mergedDailyPlan,
+            hourlyActuals: mergedHourly,
+          };
+        });
+
+        // Khi replaceItems=true (bản nháp chính thức từ Supabase), chỉ giữ dòng local nếu người dùng đang trực tiếp nhập/thêm đúng dòng đó
+        prev.forEach((localItem) => {
+          const exists = mergedList.some(
+            (mi) => isSameProduct(mi.productId, localItem.productId, currentProducts) || mi.id === localItem.id
+          );
+          if (!exists) {
+            const isActivelyEditingRow = Boolean(
+              isActiveForCurrent &&
+              active &&
+              (active.id === localItem.id || isSameProduct(active.id, localItem.productId, currentProducts))
+            );
+            if (!options?.replaceItems || isActivelyEditingRow) {
+              mergedList.push(localItem);
+            }
+          }
+        });
+
+        return deduplicateFormModelItems(mergedList, currentProducts);
+      });
+    }
+
+    if (Array.isArray(incomingDraft.slots)) {
+      const cleanSlots = incomingDraft.slots.filter(isValidHourlySlot);
+      if (cleanSlots.length > 0) {
+        setFormSlots((prev) => {
+          const isDiff = cleanSlots.length !== prev.length || cleanSlots.some((s, i) => s !== prev[i]);
+          return isDiff ? cleanSlots : prev;
+        });
+      }
+    }
+
+    const mergeWorkerMap = (
+      prev: Record<string, number>,
+      incoming: Record<string, number>,
+      workerGroup: string
+    ): Record<string, number> => {
+      const next = { ...prev, ...incoming };
+      if (isActiveForCurrent && active?.slotName?.startsWith(`__worker:${workerGroup}:`)) {
+        const editingSlot = active.slotName.slice(`__worker:${workerGroup}:`.length);
+        if (prev[editingSlot] !== undefined) {
+          next[editingSlot] = prev[editingSlot];
+        }
+      }
+      return next;
+    };
+
+    if (incomingDraft.officialRO) {
+      setFormOfficialWorkersRO((prev) => mergeWorkerMap(prev, incomingDraft.officialRO!, 'officialRO'));
+    }
+    if (incomingDraft.seasonalRO) {
+      setFormSeasonalWorkersRO((prev) => mergeWorkerMap(prev, incomingDraft.seasonalRO!, 'seasonalRO'));
+    }
+    if (incomingDraft.officialBG) {
+      setFormOfficialWorkersBG((prev) => mergeWorkerMap(prev, incomingDraft.officialBG!, 'officialBG'));
+    }
+    if (incomingDraft.seasonalBG) {
+      setFormSeasonalWorkersBG((prev) => mergeWorkerMap(prev, incomingDraft.seasonalBG!, 'seasonalBG'));
+    }
+    if (incomingDraft.officialRMA) {
+      setFormOfficialWorkersRMA((prev) => mergeWorkerMap(prev, incomingDraft.officialRMA!, 'officialRMA'));
+    }
+    if (incomingDraft.seasonalRMA) {
+      setFormSeasonalWorkersRMA((prev) => mergeWorkerMap(prev, incomingDraft.seasonalRMA!, 'seasonalRMA'));
+    }
+    if (incomingDraft.technician) setFormTechnician(incomingDraft.technician);
+    if (incomingTs > 0) {
+      lastLocalDraftTsByKeyRef.current[key] = Math.max(lastLocalDraftTsByKeyRef.current[key] || 0, incomingTs);
+    }
+    return true;
+  }, [beginExternalSync, getLocalDraftTimestamp]);
+
+  const syncLatestDraftForDateShift = useCallback(async (targetDate: string, targetShift: string) => {
+    if (!targetDate || !targetShift) return;
+    if (storage.isDraftFromPastDay(targetDate)) return;
+    const reqId = ++draftLoadRequestIdRef.current;
+    try {
+      const cloudDraft = await storage.getFormDraft(targetDate, targetShift);
+      if (reqId !== draftLoadRequestIdRef.current) return;
+      if (targetDate !== formDateRef.current || targetShift !== formShiftRef.current) return;
+      if (!cloudDraft || !Array.isArray(cloudDraft.items) || cloudDraft.items.length === 0) return;
+
+      applyIncomingDraftSafely(cloudDraft, {
+        allowEqualTs: true,
+        saveToLocal: true,
+        replaceItems: true,
+        forceIfNotDirty: true,
+        targetDate,
+        targetShift,
+      });
+    } catch (err) {
+      console.warn('[sync] Không thể tải bản nháp mới nhất từ Supabase:', err);
+    }
+  }, [applyIncomingDraftSafely]);
+
   // 14. TỰ ĐỘNG NẠP LẠI DỮ LIỆU KHI THAY ĐỔI NGÀY/CA TRONG FORM NHẬT KÝ CA
   // Đảm bảo dữ liệu luôn được đồng bộ và "cố định" theo Database, không bị mất nhân công khi bổ sung/chỉnh sửa.
   useEffect(() => {
     if (!formDate || !formShift || isSyncingFromExternalRef.current) return;
-    const isLocalTyping = activeEditingCellRef.current && (Date.now() - activeEditingCellRef.current.timestamp < 15000);
-    if (isLocalTyping) return;
 
     const dateShiftKey = `${formDate}_${formShift}`;
     const isDateShiftChanged = lastLoadedDateShiftRef.current !== dateShiftKey;
+    const isLocalTypingOnSameKey = Boolean(
+      !isDateShiftChanged &&
+      activeEditingCellRef.current &&
+      Date.now() - activeEditingCellRef.current.timestamp < 15000 &&
+      (!activeEditingCellRef.current.dateShiftKey || activeEditingCellRef.current.dateShiftKey === dateShiftKey)
+    );
+    if (isLocalTypingOnSameKey) return;
 
     if (!isDateShiftChanged && formModelItems.length > 0) {
       return;
     }
     lastLoadedDateShiftRef.current = dateShiftKey;
 
-    // 1. Kiểm tra Bản Nháp (Draft) chưa lưu trước tiên
+    // 1. Kiểm tra Bản Nháp (Draft) cục bộ để hiển thị ngay (0ms), sau đó tải ngay bản mới nhất từ Supabase
     const draft = getDraftForDateAndShift(formDate, formShift);
     if (draft && Array.isArray(draft.items) && draft.items.length > 0) {
       if (draft.slots && Array.isArray(draft.slots) && draft.slots.length > 0) {
@@ -1649,40 +1927,9 @@ const [isScrolled, setIsScrolled] = useState(false);
         };
       });
 
-      // BỔ SUNG CÁC MODEL CÓ TRONG KHSX THÁNG NGÀY NÀY MÀ TRONG BẢN NHÁP CHƯA CÓ ĐỦ
-      if (!isNaN(dayNum) && monthlyPlan[ym]) {
-        const plannedProducts = products.filter(p => {
-          const planVal = monthlyPlan[ym]?.[p.id]?.[dayNum] || 0;
-          const leftover = getPrevDayLeftover(p.id, formDate);
-          return planVal > 0 || leftover > 0;
-        });
+      // Không tự chèn thêm model từ KHSX đè lên bản nháp đã lưu (giữ đúng danh sách model giống Web/Supabase)
 
-        const missingItems: FormModelItem[] = [];
-        const shiftSlots = (draft.slots && Array.isArray(draft.slots) && draft.slots.length > 0)
-          ? draft.slots.filter(isValidHourlySlot)
-          : getShiftSlots(formShift).filter(isValidHourlySlot);
-
-        const initialHrs: Record<string, number> = {};
-        shiftSlots.forEach(s => { initialHrs[s] = 0; });
-
-        plannedProducts.forEach(p => {
-          const alreadyExists = cleanItems.some(it => isSameProduct(it.productId, p.id, products));
-          if (!alreadyExists) {
-            const planVal = monthlyPlan[ym]?.[p.id]?.[dayNum] || 0;
-            missingItems.push({
-              id: `item_${p.id}`,
-              productId: p.id,
-              dailyPlan: planVal,
-              hourlyActuals: { ...initialHrs },
-            });
-          }
-        });
-
-        if (missingItems.length > 0) {
-          cleanItems.push(...missingItems);
-        }
-      }
-
+      beginExternalSync(250);
       setFormModelItems(deduplicateFormModelItems(cleanItems, products));
       if (draft.officialRO) setFormOfficialWorkersRO(draft.officialRO);
       if (draft.seasonalRO) setFormSeasonalWorkersRO(draft.seasonalRO);
@@ -1691,17 +1938,22 @@ const [isScrolled, setIsScrolled] = useState(false);
       if (draft.officialRMA) setFormOfficialWorkersRMA(draft.officialRMA);
       if (draft.seasonalRMA) setFormSeasonalWorkersRMA(draft.seasonalRMA);
       if (draft.technician) setFormTechnician(draft.technician);
+      // Tải ngay bản nháp mới nhất từ Supabase (thay đúng danh sách model, giữ nguyên ô đang nhập)
+      syncLatestDraftForDateShift(formDate, formShift);
       return;
     }
     
     // 2. Nếu đã có bản ghi trong productionLogs -> nạp lại để "cố định" số liệu
     const logsForDate = productionLogs.filter(l => l.date === formDate && l.shift === formShift);
     if (logsForDate.length > 0) {
+      beginExternalSync(250);
       handleEditLog(formDate, formShift);
+      syncLatestDraftForDateShift(formDate, formShift);
       return;
     }
 
-    // 3. Nếu chưa có gì -> khởi tạo trắng hoặc từ KHSX
+    // 3. Nếu chưa có gì -> khởi tạo trắng hoặc từ KHSX rồi tải ngay bản nháp mới nhất từ Supabase
+    beginExternalSync(250);
     const [year, month, day] = formDate.split("-");
     const ym = `${year}-${month}`;
     const dayNum = parseInt(day, 10);
@@ -1749,7 +2001,15 @@ const [isScrolled, setIsScrolled] = useState(false);
         ], products));
       }
     }
-  }, [formDate, formShift, productionLogs]);
+    syncLatestDraftForDateShift(formDate, formShift);
+  }, [formDate, formShift, productionLogs, syncLatestDraftForDateShift]);
+
+  // Khi mở tab Ghi Nhật Ký Ca, tải ngay bản nháp mới nhất từ Supabase cho ngày/ca hiện tại
+  useEffect(() => {
+    if (activeTab === 'logging' && formDateRef.current && formShiftRef.current) {
+      syncLatestDraftForDateShift(formDateRef.current, formShiftRef.current);
+    }
+  }, [activeTab, syncLatestDraftForDateShift]);
 
   // --------------------------------------------------------------------
   // 1. KHỞI TẠO VÀ TẢI DỮ LIỆU BAN ĐẦU TỪ SUPABASE CHO TAB 'GHI NHẬT KÝ CA'
@@ -1803,6 +2063,11 @@ const [isScrolled, setIsScrolled] = useState(false);
           const prodId = matchedProd.id;
           let item = itemMap.get(prodId);
           if (!item) {
+            // Nếu đã có bản nháp hợp lệ cho ngày/ca này, không tự chèn thêm model ngoài bản nháp
+            const currentDraft = storage.getLocalFormDraft(selectedDate, formShiftRef.current);
+            if (currentDraft && Array.isArray(currentDraft.items) && currentDraft.items.length > 0) {
+              return;
+            }
             const [year, month, day] = selectedDate.split('-');
             const ym = `${year}-${month}`;
             const dayNum = parseInt(day, 10);
@@ -1875,10 +2140,14 @@ const [isScrolled, setIsScrolled] = useState(false);
     fetchShiftLogsAndMapToMatrix(formDate, filterDivision);
   }, [formDate, filterDivision, fetchShiftLogsAndMapToMatrix]);
 
-  // Lưu trữ LocalStorage tức thì để đảm bảo an toàn dữ liệu máy cục bộ (không gửi mạng Supabase khi đang gõ phím)
+  // Lưu trữ LocalStorage tức thì CHỈ khi người dùng thực sự chỉnh sửa cục bộ (không gắn timestamp mới giả khi đổi ngày/ca)
   useEffect(() => {
     if (!isLoadedRef.current || !formDate || !formShift || isSyncingFromExternalRef.current) return;
 
+    const key = `${formDate}_${formShift}`;
+    if (!localDirtyKeysRef.current.has(key)) return;
+
+    const updatedAtIso = new Date().toISOString();
     const draftData: storage.FormDraftData = {
       date: formDate,
       shift: formShift,
@@ -1891,14 +2160,24 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: formOfficialWorkersRMA,
       seasonalRMA: formSeasonalWorkersRMA,
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: updatedAtIso,
     };
+
+    const draftTs = storage.getFormDraftTimestamp(draftData);
+    // Ghi nhận timestamp local ngay trong bộ nhớ để chặn draft cũ từ Cloud trong lúc debounce 200ms
+    lastLocalDraftTsByKeyRef.current[key] = Math.max(lastLocalDraftTsByKeyRef.current[key] || 0, draftTs);
+    storage.markFormDraftDirty(formDate, formShift, draftTs);
 
     // Lưu LocalStorage có debounce nhẹ (200ms) để không nghẽn luồng giao diện khi gõ phím nhanh
     const timer = setTimeout(() => {
       try {
-        localStorage.setItem(`sunhouse_draft_${formDate}_${formShift}`, JSON.stringify(draftData));
-        localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(draftData));
+        const existingLocal = storage.getLocalFormDraft(formDate, formShift);
+        const existingTs = storage.getFormDraftTimestamp(existingLocal);
+        if (draftTs >= existingTs) {
+          localStorage.setItem(`sunhouse_draft_${formDate}_${formShift}`, JSON.stringify(draftData));
+          localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(draftData));
+        }
       } catch (e) {}
     }, 200);
 
@@ -2923,36 +3202,12 @@ const [isScrolled, setIsScrolled] = useState(false);
             }
           } else if (id?.startsWith('draft_') || repType === 'form_draft') {
             // ĐỒNG BỘ REALTIME TỨC THÌ KHI MÁY KHÁC QUÉT IMEI HOẶC LƯU DRAFT LÊN SUPABASE
-            const incomingDraft = payload.new.report_data as storage.FormDraftData;
-            // Bỏ qua phản hồi ngược (self-echo) từ chính client này hoặc nếu đang gõ phím
-            if (incomingDraft?.senderId === storage.CLIENT_SESSION_ID) return;
-            const isLocalTyping = activeEditingCellRef.current && (Date.now() - activeEditingCellRef.current.timestamp < 15000);
-            if (isLocalTyping) return;
-
-            if (incomingDraft && incomingDraft.date && incomingDraft.shift) {
-              const localKey = `sunhouse_draft_${incomingDraft.date}_${incomingDraft.shift}`;
-              localStorage.setItem(localKey, JSON.stringify(incomingDraft));
-              localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(incomingDraft));
-
-              if (incomingDraft.date === formDateRef.current && incomingDraft.shift === formShiftRef.current) {
-                isSyncingFromExternalRef.current = true;
-                if (Array.isArray(incomingDraft.items)) {
-                  setFormModelItems(deduplicateFormModelItems(incomingDraft.items, products));
-                }
-                if (Array.isArray(incomingDraft.slots)) {
-                  const cleanSlots = incomingDraft.slots.filter(isValidHourlySlot);
-                  if (cleanSlots.length > 0) setFormSlots(cleanSlots);
-                }
-                if (incomingDraft.officialRO) setFormOfficialWorkersRO(incomingDraft.officialRO);
-                if (incomingDraft.seasonalRO) setFormSeasonalWorkersRO(incomingDraft.seasonalRO);
-                if (incomingDraft.officialBG) setFormOfficialWorkersBG(incomingDraft.officialBG);
-                if (incomingDraft.seasonalBG) setFormSeasonalWorkersBG(incomingDraft.seasonalBG);
-                if (incomingDraft.officialRMA) setFormOfficialWorkersRMA(incomingDraft.officialRMA);
-                if (incomingDraft.seasonalRMA) setFormSeasonalWorkersRMA(incomingDraft.seasonalRMA);
-                if (incomingDraft.technician) setFormTechnician(incomingDraft.technician);
-                setTimeout(() => { isSyncingFromExternalRef.current = false; }, 200);
-              }
-            }
+            const rawDraft = payload.new.report_data as storage.FormDraftData;
+            if (rawDraft?.senderId === storage.CLIENT_SESSION_ID) return;
+            const incomingDraft = rawDraft?.updatedAt
+              ? rawDraft
+              : { ...rawDraft, updatedAt: payload.new.updated_at || new Date().toISOString() };
+            applyIncomingDraftSafely(incomingDraft, { saveToLocal: true, replaceItems: true, forceIfNotDirty: true });
           }
         }
       },
@@ -3048,75 +3303,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         const isSameShift = String(data.shift || '').replace(/\s+/g, '').toUpperCase() === String(formShiftRef.current || '').replace(/\s+/g, '').toUpperCase();
 
         if (isSameDate && isSameShift) {
-          isSyncingFromExternalRef.current = true;
-          if (data.items && Array.isArray(data.items)) {
-            const cleanItems = (data.items as FormModelItem[]).map(it => {
-              const cleanHourly: Record<string, number> = {};
-              Object.entries(it.hourlyActuals || {}).forEach(([k, v]) => {
-                if (isValidHourlySlot(k)) cleanHourly[k] = Number(v) || 0;
-              });
-              return { ...it, hourlyActuals: cleanHourly };
-            });
-
-            // Đồng bộ thông minh không ghi đè: Hợp nhất toàn diện các model mới/hiện có và giữ nguyên ô người dùng đang gõ nếu có thao tác gần đây (< 3s)
-            setFormModelItems((prev) => {
-              const active = activeEditingCellRef.current;
-              const isRecentLocalEdit = active && Date.now() - active.timestamp < 15000;
-
-              // Hợp nhất dữ liệu các model từ máy phát broadcast
-              const mergedList = cleanItems.map((incoming) => {
-                const localItem = prev.find(
-                  (li) => isSameProduct(li.productId, incoming.productId, products) || li.id === incoming.id
-                );
-                if (!localItem) return incoming;
-
-                const mergedHourly = { ...incoming.hourlyActuals };
-                if (isRecentLocalEdit && active && (active.id === localItem.id || isSameProduct(active.id, localItem.productId, products))) {
-                  if (localItem.hourlyActuals[active.slotName] !== undefined) {
-                    mergedHourly[active.slotName] = localItem.hourlyActuals[active.slotName];
-                  }
-                }
-
-                return {
-                  ...localItem,
-                  ...incoming,
-                  dailyPlan: incoming.dailyPlan !== undefined ? incoming.dailyPlan : localItem.dailyPlan,
-                  hourlyActuals: mergedHourly,
-                };
-              });
-
-              // Bổ sung lại các model nội bộ nếu máy bên kia chưa có
-              prev.forEach((localItem) => {
-                const exists = mergedList.some(
-                  (mi) => isSameProduct(mi.productId, localItem.productId, products) || mi.id === localItem.id
-                );
-                if (!exists) {
-                  mergedList.push(localItem);
-                }
-              });
-
-              return deduplicateFormModelItems(mergedList, products);
-            });
-          }
-          if (data.slots) {
-            const cleanSlots = (data.slots as string[]).filter(isValidHourlySlot);
-            if (cleanSlots.length > 0) {
-              setFormSlots((prev) => {
-                const isDiff = cleanSlots.some((s) => !prev.includes(s)) || prev.some((s) => !cleanSlots.includes(s));
-                return isDiff ? cleanSlots : prev;
-              });
-            }
-          }
-          if (data.officialRO) setFormOfficialWorkersRO(data.officialRO);
-          if (data.seasonalRO) setFormSeasonalWorkersRO(data.seasonalRO);
-          if (data.officialBG) setFormOfficialWorkersBG(data.officialBG);
-          if (data.seasonalBG) setFormSeasonalWorkersBG(data.seasonalBG);
-          if (data.officialRMA) setFormOfficialWorkersRMA(data.officialRMA);
-          if (data.seasonalRMA) setFormSeasonalWorkersRMA(data.seasonalRMA);
-          if (data.technician) setFormTechnician(data.technician);
-          setTimeout(() => {
-            isSyncingFromExternalRef.current = false;
-          }, 150);
+          applyIncomingDraftSafely(data, { saveToLocal: false });
         }
       },
 
@@ -3242,14 +3429,7 @@ const [isScrolled, setIsScrolled] = useState(false);
             if (extraPayload?.subType === 'form_draft') {
               const incomingDraft = extraPayload.data as storage.FormDraftData;
               if (incomingDraft?.senderId === storage.CLIENT_SESSION_ID || extraPayload?.senderId === storage.CLIENT_SESSION_ID) return;
-              const isLocalTyping = activeEditingCellRef.current && (Date.now() - activeEditingCellRef.current.timestamp < 15000);
-              if (isLocalTyping) return;
-
-              if (incomingDraft && incomingDraft.date === formDateRef.current && incomingDraft.shift === formShiftRef.current) {
-                if (Array.isArray(incomingDraft.items)) {
-                  setFormModelItems(deduplicateFormModelItems(incomingDraft.items, products));
-                }
-              }
+              applyIncomingDraftSafely(incomingDraft, { saveToLocal: true, replaceItems: true, forceIfNotDirty: true });
               return;
             }
             // Gộp các broadcast cập nhật daily_reports dồn dập thành 1 lần tải
@@ -3343,32 +3523,17 @@ const [isScrolled, setIsScrolled] = useState(false);
       try {
         // Kiểm tra bản nháp ca hiện tại trên Supabase khi đang mở form ghi ca
         if (formDateRef.current && formShiftRef.current && !isSyncingFromExternalRef.current) {
-          const cloudDraft = await storage.getFormDraft(formDateRef.current, formShiftRef.current);
-          if (cloudDraft && !isCancelled && cloudDraft.items && Array.isArray(cloudDraft.items)) {
-            const localKey = `sunhouse_draft_${formDateRef.current}_${formShiftRef.current}`;
-            const localRaw = localStorage.getItem(localKey);
-            const localDraft = localRaw ? JSON.parse(localRaw) : null;
-            const cloudTs = cloudDraft.updatedAt ? new Date(cloudDraft.updatedAt).getTime() : 0;
-            const localTs = localDraft?.updatedAt ? new Date(localDraft.updatedAt).getTime() : 0;
-
-            const isDiff = JSON.stringify(cloudDraft.items) !== JSON.stringify(formModelItemsRef.current);
-            const isNotRecentlyTyping = !activeEditingCellRef.current || (Date.now() - activeEditingCellRef.current.timestamp > 15000);
-
-            // Chỉ cập nhật từ Cloud nếu Cloud mới hơn bản cục bộ (> 1000ms) và không đang gõ phím
-            if (cloudTs > localTs + 1000 && isNotRecentlyTyping && isDiff) {
-              setFormModelItems(deduplicateFormModelItems(cloudDraft.items, products));
-              if (cloudDraft.slots) {
-                const cleanSlots = cloudDraft.slots.filter(isValidHourlySlot);
-                if (cleanSlots.length > 0) setFormSlots(cleanSlots);
-              }
-              if (cloudDraft.officialRO) setFormOfficialWorkersRO(cloudDraft.officialRO);
-              if (cloudDraft.seasonalRO) setFormSeasonalWorkersRO(cloudDraft.seasonalRO);
-              if (cloudDraft.officialBG) setFormOfficialWorkersBG(cloudDraft.officialBG);
-              if (cloudDraft.seasonalBG) setFormSeasonalWorkersBG(cloudDraft.seasonalBG);
-              if (cloudDraft.officialRMA) setFormOfficialWorkersRMA(cloudDraft.officialRMA);
-              if (cloudDraft.seasonalRMA) setFormSeasonalWorkersRMA(cloudDraft.seasonalRMA);
-              localStorage.setItem(localKey, JSON.stringify(cloudDraft));
-            }
+          const targetDate = formDateRef.current;
+          const targetShift = formShiftRef.current;
+          const cloudDraft = await storage.getFormDraft(targetDate, targetShift);
+          if (cloudDraft && !isCancelled && targetDate === formDateRef.current && targetShift === formShiftRef.current) {
+            applyIncomingDraftSafely(cloudDraft, {
+              saveToLocal: true,
+              replaceItems: true,
+              forceIfNotDirty: true,
+              targetDate,
+              targetShift,
+            });
           }
         }
       } catch (err) {
@@ -6031,6 +6196,8 @@ const [isScrolled, setIsScrolled] = useState(false);
     setTimeout(() => setFormMessage(""), 3500);
 
     // Lưu ngay lập tức để không bị mất dữ liệu
+    const addSlotTs = new Date().toISOString();
+    markLocalDraftDirty(formDate, formShift, addSlotTs);
     const draftData: storage.FormDraftData = {
       date: formDate,
       shift: formShift,
@@ -6043,7 +6210,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: { ...formOfficialWorkersRMA, [cleanSlot]: 0 },
       seasonalRMA: { ...formSeasonalWorkersRMA, [cleanSlot]: 0 },
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: addSlotTs,
     };
     localStorage.setItem(`sunhouse_draft_${formDate}_${formShift}`, JSON.stringify(draftData));
     localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(draftData));
@@ -6057,6 +6225,8 @@ const [isScrolled, setIsScrolled] = useState(false);
     setFormMessage(`❌ Đã xóa khung giờ ${slotToDelete}.`);
     setTimeout(() => setFormMessage(""), 3500);
 
+    const delSlotTs = new Date().toISOString();
+    markLocalDraftDirty(formDate, formShift, delSlotTs);
     const draftData: storage.FormDraftData = {
       date: formDate,
       shift: formShift,
@@ -6069,7 +6239,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: formOfficialWorkersRMA,
       seasonalRMA: formSeasonalWorkersRMA,
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: delSlotTs,
     };
     localStorage.setItem(`sunhouse_draft_${formDate}_${formShift}`, JSON.stringify(draftData));
     localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(draftData));
@@ -6078,6 +6249,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateOfficialWorkerRO = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:officialRO:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormOfficialWorkersRO((prev) => ({
       ...prev,
       [slot]: value,
@@ -6085,6 +6259,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateSeasonalWorkerRO = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:seasonalRO:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormSeasonalWorkersRO((prev) => ({
       ...prev,
       [slot]: value,
@@ -6092,6 +6269,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateOfficialWorkerRMA = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:officialRMA:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormOfficialWorkersRMA((prev) => ({
       ...prev,
       [slot]: value,
@@ -6099,6 +6279,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateSeasonalWorkerRMA = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:seasonalRMA:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormSeasonalWorkersRMA((prev) => ({
       ...prev,
       [slot]: value,
@@ -6106,6 +6289,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateOfficialWorkerBG = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:officialBG:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormOfficialWorkersBG((prev) => ({
       ...prev,
       [slot]: value,
@@ -6113,6 +6299,9 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleUpdateSeasonalWorkerBG = (slot: string, value: number) => {
+    const key = `${formDateRef.current}_${formShiftRef.current}`;
+    activeEditingCellRef.current = { id: '__worker', slotName: `__worker:seasonalBG:${slot}`, timestamp: Date.now(), dateShiftKey: key };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setFormSeasonalWorkersBG((prev) => ({
       ...prev,
       [slot]: value,
@@ -6187,7 +6376,9 @@ const [isScrolled, setIsScrolled] = useState(false);
     formModelItemsRef.current = nextItems;
 
     // Khóa chống ghi đè cho thao tác thêm model trong 5s
-    activeEditingCellRef.current = { id: newItemId, slotName: '__add_model', timestamp: Date.now() };
+    const addModelTs = new Date().toISOString();
+    activeEditingCellRef.current = { id: newItemId, slotName: '__add_model', timestamp: Date.now(), dateShiftKey: `${formDate}_${formShift}` };
+    markLocalDraftDirty(formDate, formShift, addModelTs);
 
     const draftData: storage.FormDraftData = {
       date: formDate,
@@ -6201,7 +6392,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: formOfficialWorkersRMA,
       seasonalRMA: formSeasonalWorkersRMA,
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: addModelTs,
     };
     localStorage.setItem(`sunhouse_draft_${formDate}_${formShift}`, JSON.stringify(draftData));
     localStorage.setItem('sunhouse_last_active_form_draft', JSON.stringify(draftData));
@@ -6226,6 +6418,8 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     setFormModelItems(updatedItems);
 
+    const removeTs = new Date().toISOString();
+    markLocalDraftDirty(formDate, formShift, removeTs);
     const draftData: storage.FormDraftData = {
       date: formDate,
       shift: formShift,
@@ -6238,7 +6432,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: formOfficialWorkersRMA,
       seasonalRMA: formSeasonalWorkersRMA,
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: removeTs,
     };
 
     // 1. Lưu bản nháp cục bộ
@@ -6285,7 +6480,13 @@ const [isScrolled, setIsScrolled] = useState(false);
     }
 
     // Đánh dấu ô đang được chỉnh sửa
-    activeEditingCellRef.current = { id, slotName: updates.productId ? '__model_select' : '__daily_plan', timestamp: Date.now() };
+    activeEditingCellRef.current = {
+      id,
+      slotName: updates.productId ? '__model_select' : '__daily_plan',
+      timestamp: Date.now(),
+      dateShiftKey: `${formDateRef.current}_${formShiftRef.current}`,
+    };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
 
     setFormModelItems((prev) => {
       const nextItems = prev.map((item) => {
@@ -6340,7 +6541,13 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   const handleUpdateItemHourly = (id: string, slotName: string, qty: number) => {
     // Đánh dấu ô đang được chỉnh sửa để không bị bất kỳ tiến trình nền hay broadcast nào ghi đè
-    activeEditingCellRef.current = { id, slotName, timestamp: Date.now() };
+    activeEditingCellRef.current = {
+      id,
+      slotName,
+      timestamp: Date.now(),
+      dateShiftKey: `${formDateRef.current}_${formShiftRef.current}`,
+    };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
 
     // Cập nhật state cục bộ ngay lập tức (0ms delay), không gửi request Supabase khi đang gõ phím
     setFormModelItems((prev) => {
@@ -6371,7 +6578,13 @@ const [isScrolled, setIsScrolled] = useState(false);
   // Khi hoàn tất nhập (blur hoặc enter), lưu vào bản nháp và broadcast
   const handleCommitItemHourly = async (id: string, slotName: string, customQty?: number) => {
     // Kéo dài đánh dấu ô chỉnh sửa để chống race condition khi chuyển ô
-    activeEditingCellRef.current = { id, slotName, timestamp: Date.now() };
+    activeEditingCellRef.current = {
+      id,
+      slotName,
+      timestamp: Date.now(),
+      dateShiftKey: `${formDateRef.current}_${formShiftRef.current}`,
+    };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setTimeout(() => {
       if (activeEditingCellRef.current?.id === id && activeEditingCellRef.current?.slotName === slotName) {
         activeEditingCellRef.current = null;
@@ -6428,7 +6641,13 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleCommitItemDailyPlan = async (id: string, planVal: number) => {
-    activeEditingCellRef.current = { id, slotName: '__daily_plan', timestamp: Date.now() };
+    activeEditingCellRef.current = {
+      id,
+      slotName: '__daily_plan',
+      timestamp: Date.now(),
+      dateShiftKey: `${formDateRef.current}_${formShiftRef.current}`,
+    };
+    markLocalDraftDirty(formDateRef.current, formShiftRef.current);
     setTimeout(() => {
       if (activeEditingCellRef.current?.id === id && activeEditingCellRef.current?.slotName === '__daily_plan') {
         activeEditingCellRef.current = null;
@@ -6490,9 +6709,21 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleCommitWorkerDraft = async () => {
+    const draftDate = formDateRef.current;
+    const draftShift = formShiftRef.current;
+    const updatedAtIso = new Date().toISOString();
+    markLocalDraftDirty(draftDate, draftShift, updatedAtIso);
+    const activeAtCommit = activeEditingCellRef.current;
+    if (activeAtCommit?.id === '__worker') {
+      setTimeout(() => {
+        if (activeEditingCellRef.current === activeAtCommit) {
+          activeEditingCellRef.current = null;
+        }
+      }, 2500);
+    }
     const draftData: storage.FormDraftData = {
-      date: formDate,
-      shift: formShift,
+      date: draftDate,
+      shift: draftShift,
       slots: formSlots,
       items: formModelItems,
       officialRO: formOfficialWorkersRO,
@@ -6502,7 +6733,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       officialRMA: formOfficialWorkersRMA,
       seasonalRMA: formSeasonalWorkersRMA,
       technician: formTechnician,
-      updatedAt: new Date().toISOString(),
+      senderId: storage.CLIENT_SESSION_ID,
+      updatedAt: updatedAtIso,
     };
 
     try {
