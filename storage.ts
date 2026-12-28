@@ -5,6 +5,7 @@ import {
   getProductModelCode,
   cleanModelCode,
   isSameProduct,
+  isSameProductDefinition,
   isCorruptedLogProduct,
   canonicalizeHourlyActuals,
   calculateModelTotalActual,
@@ -281,8 +282,20 @@ export function broadcastTableUpdate(tableName: string, extraData?: any): void {
 // 1. QUẢN LÝ NHÂN SỰ (WORKERS)
 // ==========================================
 // Helper dọn dẹp và gộp trùng lặp bản ghi nhật ký ca theo khóa duy nhất (date, shift, productId, lineId)
-export function deduplicateProductionLogs(logs: ProductionLog[]): { deduplicated: ProductionLog[]; duplicateIds: string[] } {
+export function deduplicateProductionLogs(
+  logs: ProductionLog[],
+  productsList?: ProductDefinition[]
+): { deduplicated: ProductionLog[]; duplicateIds: string[] } {
   if (!logs || logs.length === 0) return { deduplicated: [], duplicateIds: [] };
+
+  const activeCatalog =
+    productsList && productsList.length > 0
+      ? productsList
+      : getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, SUNHOUSE_PRODUCTS);
+  const catalogPool =
+    activeCatalog === SUNHOUSE_PRODUCTS
+      ? SUNHOUSE_PRODUCTS
+      : [...activeCatalog, ...SUNHOUSE_PRODUCTS];
 
   const map = new Map<string, ProductionLog>();
   const duplicateIds: string[] = [];
@@ -292,7 +305,7 @@ export function deduplicateProductionLogs(logs: ProductionLog[]): { deduplicated
     const cleanHourly = canonicalizeHourlyActuals(rawLog.hourlyActuals);
     const hourlySum = calculateModelTotalActual(cleanHourly);
     const actualUnits = hourlySum > 0 ? hourlySum : (Number(rawLog.actualUnits) || 0);
-    const factor = resolveLogEquivalentFactor(rawLog, SUNHOUSE_PRODUCTS);
+    const factor = resolveLogEquivalentFactor(rawLog, catalogPool);
     const equivalentProducts = Math.round(actualUnits * factor);
     const log: ProductionLog = {
       ...rawLog,
@@ -736,8 +749,8 @@ export async function getProducts(): Promise<ProductDefinition[]> {
 export async function saveProduct(product: ProductDefinition): Promise<void> {
   if (isCorruptedLogProduct(product)) return;
   const localList = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, []);
-  // Tìm xem sản phẩm này đã tồn tại theo ID hoặc theo mã model chưa
-  const existing = localList.find((p) => p.id === product.id || isSameProduct(p.id, product.id, localList) || (p.code && cleanModelCode(p.code) === cleanModelCode(product.code)));
+  // Tìm xem sản phẩm này đã tồn tại theo ID hoặc theo đúng loại (mô hình/thành phẩm/RMA) và mã model chưa
+  const existing = localList.find((p) => isSameProductDefinition(p, product));
   const canonicalId = existing ? existing.id : product.id;
   const canonicalProduct = { ...product, id: canonicalId };
 
@@ -786,9 +799,9 @@ export async function upsertProducts(products: ProductDefinition[]): Promise<voi
   const localList = getLocal<ProductDefinition[]>(STORAGE_KEYS.PRODUCTS, []);
   const dedupedInputs = deduplicateProductDefinitions(products);
 
-  // Ánh xạ sang các sản phẩm đã có nếu trùng mã model
+  // Ánh xạ sang các sản phẩm đã có nếu trùng đúng loại (mô hình/thành phẩm/RMA) và mã model
   const normalizedInputs = dedupedInputs.map(p => {
-    const existing = localList.find(x => x.id === p.id || isSameProduct(x.id, p.id, localList) || (x.code && cleanModelCode(x.code) === cleanModelCode(p.code)));
+    const existing = localList.find(x => isSameProductDefinition(x, p));
     if (existing) {
       return { ...p, id: existing.id };
     }

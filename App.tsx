@@ -1,4 +1,5 @@
-import { DigitalClock, deduplicateProductDefinitions, isSameProduct } from "./appUtils";
+import { DigitalClock, deduplicateProductDefinitions, isMockupProductInfo } from "./appUtils";
+import { isSameScopedProduct } from "./remainingCalc";
 
 import { Component, lazy, Suspense, useState, type ReactNode } from 'react';
 
@@ -1487,7 +1488,7 @@ export default function App() {
                   const unplanned = dedupedProducts.filter(p => {
                     if (filterDivision !== "ALL" && p.group !== filterDivision) return false;
                     if (monthlyPlan[currentYearMonth]?.[p.id] !== undefined) return false;
-                    const alreadyPresent = planKeys.some(k => isSameProduct(k, p.id, products));
+                    const alreadyPresent = planKeys.some(k => isSameScopedProduct(k, { productId: p.id, productCode: p.code, productName: p.name, productGroup: p.group }, products));
                     return !alreadyPresent;
                   });
 
@@ -1514,7 +1515,7 @@ export default function App() {
                           <option value="">-- Chọn một mã hàng --</option>
                           {unplanned.map(p => (
                             <option key={p.id} value={p.id}>
-                              {p.code} - {p.name} ({p.group})
+                              {p.code} - {p.name}{isMockupProductInfo(p.name, p.code) ? " [Mô hình]" : ""} ({p.group} · HS {Number(p.factor || 1).toFixed(2)})
                             </option>
                           ))}
                         </select>
@@ -1563,8 +1564,12 @@ export default function App() {
                     setMonthlyPlan(prev => {
                       const next = { ...prev };
                       if (!next[currentYearMonth]) next[currentYearMonth] = {};
-                      // Check if already exists under canonical match
-                      const existingMatchKey = Object.keys(next[currentYearMonth]).find(k => isSameProduct(k, selectedProductToAdd, products));
+                      // Chỉ ghép nếu trùng chính xác sản phẩm VÀ cùng loại (không gộp mô hình vào thành phẩm)
+                      const selectedProd = products.find(item => item.id === selectedProductToAdd);
+                      const selectedEntity = selectedProd
+                        ? { productId: selectedProd.id, productCode: selectedProd.code, productName: selectedProd.name, productGroup: selectedProd.group }
+                        : { productId: selectedProductToAdd };
+                      const existingMatchKey = Object.keys(next[currentYearMonth]).find(k => isSameScopedProduct(k, selectedEntity, products));
                       const targetKey = existingMatchKey || selectedProductToAdd;
                       if (!next[currentYearMonth][targetKey]) {
                         next[currentYearMonth][targetKey] = {};

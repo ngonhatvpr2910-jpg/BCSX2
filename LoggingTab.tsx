@@ -1,4 +1,5 @@
-import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, getCanonicalProductKey, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
+import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, getCanonicalProductKey, isMockupProductInfo, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
+import { calculateRowRemaining, getDraftItemActualUnits, resolveProductRecord } from "./remainingCalc";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -134,15 +135,25 @@ const LoggingFormModelRow = React.memo(({
   onRemoveItem: (id: string) => void;
 }) => {
   const modelActual = useMemo(() => {
-    return formSlots.length > 0
-      ? formSlots.reduce((sum: number, slot: string) => sum + getModelSlotActual(item.hourlyActuals, slot), 0)
-      : calculateModelTotalActual(item.hourlyActuals);
+    return getDraftItemActualUnits(item, formSlots);
   }, [formSlots, item.hourlyActuals]);
 
-  const dailyTarget = item.dailyPlan || 0;
-  const effectivePlanBeforeToday = netPastBalance + dailyTarget;
-  const hasPlanOrDelay = (effectivePlanBeforeToday > 0) || (delayedWeekly > 0 || dailyTarget > 0 || modelActual > 0);
-  const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
+  const dailyTarget = Number(item.dailyPlan) || 0;
+  const hasExplicitDelayOverride =
+    item.delayedWeeklyQty !== undefined &&
+    item.delayedWeeklyQty !== null &&
+    Number(item.delayedWeeklyQty) > 0;
+  const {
+    effectivePlanBeforeToday,
+    hasPlanOrDelay,
+    remaining,
+  } = calculateRowRemaining({
+    rowPlan: dailyTarget,
+    priorPlan: netPastBalance > 0 ? netPastBalance : 0,
+    priorActual: netPastBalance < 0 ? -netPastBalance : 0,
+    todayActual: modelActual,
+    manualDelayedOverride: hasExplicitDelayOverride ? Number(item.delayedWeeklyQty) : undefined,
+  });
 
   return (
     <tr className="hover:bg-slate-900/50 transition">
@@ -155,31 +166,44 @@ const LoggingFormModelRow = React.memo(({
             const hasDefMatch = Boolean(prodDef?.id && availableProductsList.some((prod: any) => prod.id === prodDef.id));
             const selectedValue = hasDirectMatch ? item.productId : (hasDefMatch ? prodDef.id : item.productId);
             const fallbackLabel = getProductModelCode(prodDef?.name || item.productId, prodDef?.code || item.productId) || prodDef?.code || item.productId;
+            const selectedIsMockup = isMockupProductInfo(prodDef?.name, prodDef?.code || item.productId);
             return (
-              <select
-                value={selectedValue}
-                onChange={(e) => onUpdateItem(item.id, { productId: e.target.value })}
-                className="w-full bg-transparent border-0 text-white font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono"
-              >
-                {!hasDirectMatch && !hasDefMatch && (
-                  <option key={`fallback-${item.productId}`} value={item.productId} className="bg-slate-900 text-amber-300">
-                    {fallbackLabel}
-                  </option>
-                )}
-                {availableProductsList.map((prod: any) => {
-                  const isChosenElsewhere = selectedValue !== prod.id && chosenProductIds.has(prod.id);
-                  return (
-                    <option
-                      key={prod.id}
-                      value={prod.id}
-                      disabled={isChosenElsewhere}
-                      className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
-                    >
-                      {getProductModelCode(prod.name, prod.code)} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
+              <div className="flex flex-col w-full min-w-0">
+                <select
+                  value={selectedValue}
+                  onChange={(e) => onUpdateItem(item.id, { productId: e.target.value })}
+                  title={`${prodDef?.code || item.productId} — ${prodDef?.name || fallbackLabel} (HS ${Number(prodDef?.factor || 1).toFixed(2)})`}
+                  className={`w-full bg-transparent border-0 font-bold focus:ring-0 outline-none cursor-pointer whitespace-nowrap text-[13px] py-0.5 font-mono ${selectedIsMockup ? "text-amber-300" : "text-white"}`}
+                >
+                  {!hasDirectMatch && !hasDefMatch && (
+                    <option key={`fallback-${item.productId}`} value={item.productId} className="bg-slate-900 text-amber-300">
+                      {fallbackLabel}
                     </option>
-                  );
-                })}
-              </select>
+                  )}
+                  {availableProductsList.map((prod: any) => {
+                    const isChosenElsewhere = selectedValue !== prod.id && chosenProductIds.has(prod.id);
+                    const isMockup = isMockupProductInfo(prod.name, prod.code);
+                    return (
+                      <option
+                        key={prod.id}
+                        value={prod.id}
+                        disabled={isChosenElsewhere}
+                        className={isChosenElsewhere ? "bg-slate-950 text-slate-500 italic" : "bg-slate-900 text-white"}
+                      >
+                        {getProductModelCode(prod.name, prod.code)}{isMockup ? " (Mô hình)" : ""} {isChosenElsewhere ? "(Đã có trong bảng)" : ""}
+                      </option>
+                    );
+                  })}
+                </select>
+                {selectedIsMockup && (
+                  <span
+                    className="text-[9px] leading-tight text-amber-400 font-semibold whitespace-nowrap truncate"
+                    title={`Đang chọn mã MÔ HÌNH (${prodDef?.code || item.productId}, HS ${Number(prodDef?.factor || 1).toFixed(2)}). Kiểm tra lại nếu đây là máy thành phẩm.`}
+                  >
+                    ⚠ Mô hình · HS {Number(prodDef?.factor || 1).toFixed(2)}
+                  </span>
+                )}
+              </div>
             );
           })()}
         </div>
@@ -194,8 +218,8 @@ const LoggingFormModelRow = React.memo(({
           placeholder="-"
           onChange={(e) => {
             const raw = e.target.value;
-            const parsedVal = raw === "" ? 0 : Math.max(0, parseInt(raw, 10) || 0);
-            onUpdateItem(item.id, { delayedWeeklyQty: parsedVal });
+            const parsedVal = raw === "" ? undefined : Math.max(0, parseInt(raw, 10) || 0);
+            onUpdateItem(item.id, { delayedWeeklyQty: parsedVal === 0 ? undefined : parsedVal });
           }}
           className="w-full h-full min-h-[26px] bg-transparent text-center focus:bg-emerald-900 focus:outline-none font-bold text-white placeholder-emerald-200/60 text-[11.5px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
           title="Số lượng trễ kế hoạch: Cộng dồn kế hoạch chưa hoàn thành trong tháng từ ngày 1 đến hết ngày hôm trước"
@@ -691,36 +715,13 @@ export const LoggingTab = ({
     setDailyPage(1);
   }, [recordsFilterDate, filterDivision]);
 
-  // Pre-indexed O(1) product lookup (eliminates repeated [...products, ...SUNHOUSE_PRODUCTS] allocations per cell)
+  // Pre-indexed O(1) product lookup (uses resolveProductRecord to keep mockup MMKRO/MMLN, finished good RMV, and RMA strictly separate)
   const productLookup = useMemo(() => {
     const safeProducts = products || [];
-    const pool = [...safeProducts, ...SUNHOUSE_PRODUCTS];
-    const byId = new Map<string, any>();
-    const byCanonical = new Map<string, any>();
-    const byIdFallback = new Map<string, any>();
-    const byCanonicalFallback = new Map<string, any>();
-
-    for (const p of safeProducts) {
-      if (!p?.id) continue;
-      byId.set(p.id, p);
-      const ck = getCanonicalProductKey(p.id, pool);
-      if (ck && !byCanonical.has(ck)) byCanonical.set(ck, p);
-    }
-    for (const p of SUNHOUSE_PRODUCTS) {
-      if (!p?.id) continue;
-      byIdFallback.set(p.id, p);
-      const ck = getCanonicalProductKey(p.id, pool);
-      if (ck && !byCanonicalFallback.has(ck)) byCanonicalFallback.set(ck, p);
-    }
 
     const resolveMeta = (productId: string) => {
-      const ck = getCanonicalProductKey(productId, pool);
-      const matched =
-        byId.get(productId) ||
-        (ck ? byCanonical.get(ck) : undefined) ||
-        byIdFallback.get(productId) ||
-        (ck ? byCanonicalFallback.get(ck) : undefined) ||
-        null;
+      const inProductsOnly = resolveProductRecord(productId, safeProducts);
+      const matched = inProductsOnly || resolveProductRecord(productId, SUNHOUSE_PRODUCTS);
       const prod = matched || {
         id: productId,
         code: productId,
@@ -728,10 +729,6 @@ export const LoggingTab = ({
         group: filterDivision === "ALL" ? "MLN" : filterDivision,
         factor: 1,
       };
-      const inProductsOnly =
-        byId.get(productId) ||
-        (ck ? byCanonical.get(ck) : undefined) ||
-        null;
       const isRMA = !!prod && (
         prod.group === "RMA" ||
         (prod.group === "MLN" && (
@@ -795,16 +792,19 @@ export const LoggingTab = ({
       const { prod, inProductsOnly } = productLookup(item.productId);
       if (filterDivision !== "ALL" && inProductsOnly && inProductsOnly.group !== filterDivision) continue;
       if (!prod) continue;
-      const hasOverride = item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null;
+      const hasOverride =
+        item.delayedWeeklyQty !== undefined &&
+        item.delayedWeeklyQty !== null &&
+        Number(item.delayedWeeklyQty) > 0;
+      const netPastBalance = hasOverride
+        ? Number(item.delayedWeeklyQty) || 0
+        : (getPrevDayNetBalance ? (getPrevDayNetBalance(item.productId, formDate, item) || 0) : 0);
       const delayedWeekly = Math.max(
         0,
         hasOverride
           ? Number(item.delayedWeeklyQty) || 0
-          : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate) || 0) : 0)
+          : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate, item) || 0) : Math.max(0, netPastBalance))
       );
-      const netPastBalance = hasOverride
-        ? Number(item.delayedWeeklyQty) || 0
-        : (getPrevDayNetBalance ? (getPrevDayNetBalance(item.productId, formDate) || 0) : 0);
       rows.push({ item, prodDef: prod, delayedWeekly, netPastBalance });
     }
     return rows;

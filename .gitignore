@@ -6,3 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+*.xlsx
+*.xls
+*.csv
+*.dump
+*.bak

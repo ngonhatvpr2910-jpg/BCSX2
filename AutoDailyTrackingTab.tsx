@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { resolveProductRecord } from './remainingCalc';
 import * as XLSX from 'xlsx';
 import {
   Calendar,
@@ -486,22 +487,16 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
     return map;
   }, [attendanceLogs, yearMonthKey]);
 
-  // Pre-compute daily KHSX (equivalent units) split by RO / BG / RMA
+  // Pre-compute daily KHSX (equivalent units) split by RO / BG / RMA (keeps mockup, finished good, and RMA separate)
   const productLookup = useMemo(() => {
-    const trackingPool = [...products, ...SUNHOUSE_PRODUCTS];
-    const byId = new Map<string, ProductDefinition>();
-    const byKey = new Map<string, ProductDefinition>();
     const resolved = new Map<string, ProductDefinition | undefined>();
-    for (const p of trackingPool) {
-      if (!p) continue;
-      if (p.id && !byId.has(p.id)) byId.set(p.id, p);
-      const k = getCanonicalProductKey(p, trackingPool);
-      if (k && !byKey.has(k)) byKey.set(k, p);
-    }
     return (prodId?: string): ProductDefinition | undefined => {
       if (!prodId) return undefined;
       if (resolved.has(prodId)) return resolved.get(prodId);
-      const found = byId.get(prodId) || byKey.get(getCanonicalProductKey(prodId, trackingPool));
+      const found =
+        resolveProductRecord(prodId, products) ||
+        resolveProductRecord(prodId, SUNHOUSE_PRODUCTS) ||
+        undefined;
       resolved.set(prodId, found);
       return found;
     };

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { motion } from 'motion/react';
+import { normalizeShiftKey, getScopedProductKey } from './remainingCalc';
 import PptxGenJS from 'pptxgenjs';
 import {
   Calendar,
@@ -747,8 +748,12 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         formModelItems.forEach((item) => {
           const info = resolveCanonicalProduct(item.productId);
           if (!matchesDivisionFilter(info.grp)) return;
+          const formShiftKey = normalizeShiftKey(formShift);
+          const itemScopedKey = getScopedProductKey(item, products);
           const hasSavedShift = rawLogs.some(
-            (l) => l.shift === formShift && getGroupForLog(l) === info.grp
+            (l) =>
+              normalizeShiftKey(l.shift) === formShiftKey &&
+              getScopedProductKey(l, products) === itemScopedKey
           );
           if (hasSavedShift) return;
 
@@ -1036,8 +1041,12 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
           const match = resolveMonthProd(item.productId);
           const grp = match ? getGroupForProd(match) : 'RO';
           if (!matchesDivGroup(grp)) return;
+          const formShiftKey = normalizeShiftKey(formShift);
+          const itemScopedKey = getScopedProductKey(item, products);
           const hasSavedShift = rawLogs.some(
-            (l) => l.shift === formShift && getGroupForLog(l) === grp
+            (l) =>
+              normalizeShiftKey(l.shift) === formShiftKey &&
+              getScopedProductKey(l, products) === itemScopedKey
           );
           if (hasSavedShift) return;
           const formActual = Object.values(item.hourlyActuals || {}).reduce<number>(

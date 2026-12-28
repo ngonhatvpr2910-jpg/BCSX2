@@ -5,6 +5,12 @@ export interface FormModelItem {
   dailyPlan?: number;
   delayedWeeklyQty?: number;
   note?: string;
+  lsx?: string;
+  orderCode?: string;
+  orderNo?: string;
+  batchCode?: string;
+  lotCode?: string;
+  planBatch?: string;
   hourlyActuals: { [slotName: string]: number };
 }
 
@@ -187,35 +193,45 @@ export function formatMinutesToSlotTime(minutes: number): string {
   return `${hour}h${String(min).padStart(2, '0')}`;
 }
 
+const SLOT_RANGE_CACHE = new Map<string, { startMin: number; endMin: number; canonical: string } | null>();
+
 // Phân tích khung giờ thành khoảng thời gian [startMin, endMin) và chuỗi hiển thị chuẩn tắc
 export function parseSlotRange(slot: string): { startMin: number; endMin: number; canonical: string } | null {
   if (!slot || typeof slot !== 'string') return null;
-  const s = slot.trim().toLowerCase().replace(/–/g, '-').replace(/\s+/g, '');
-  if (s.startsWith('ca') || s.includes('08:00-17:00') || s.includes('cahc')) return null;
+  if (SLOT_RANGE_CACHE.has(slot)) {
+    return SLOT_RANGE_CACHE.get(slot) ?? null;
+  }
 
-  const parts = s.split('-');
-  if (parts.length === 2) {
-    const startMin = parseSlotTimePart(parts[0]);
-    const endMin = parseSlotTimePart(parts[1]);
-    if (startMin === null || endMin === null || startMin >= endMin) {
-      return null;
-    }
-    const canonical = `${formatMinutesToSlotTime(startMin)}-${formatMinutesToSlotTime(endMin)}`;
-    return { startMin, endMin, canonical };
-  } else if (parts.length === 1) {
-    // Xử lý các khung giờ biểu diễn đơn lẻ (ví dụ: '7h', '8h', '07:00', '7')
-    const startMin = parseSlotTimePart(parts[0]);
-    if (startMin !== null && startMin >= 0 && startMin < 24 * 60) {
-      let endMin = startMin + 60;
-      if (startMin === 21 * 60) {
-        endMin = 21 * 60 + 30; // 21h - 21h30
+  let result: { startMin: number; endMin: number; canonical: string } | null = null;
+  const s = slot.trim().toLowerCase().replace(/–/g, '-').replace(/\s+/g, '');
+  if (!s.startsWith('ca') && !s.includes('08:00-17:00') && !s.includes('cahc')) {
+    const parts = s.split('-');
+    if (parts.length === 2) {
+      const startMin = parseSlotTimePart(parts[0]);
+      const endMin = parseSlotTimePart(parts[1]);
+      if (startMin !== null && endMin !== null && startMin < endMin) {
+        const canonical = `${formatMinutesToSlotTime(startMin)}-${formatMinutesToSlotTime(endMin)}`;
+        result = { startMin, endMin, canonical };
       }
-      const canonical = `${formatMinutesToSlotTime(startMin)}-${formatMinutesToSlotTime(endMin)}`;
-      return { startMin, endMin, canonical };
+    } else if (parts.length === 1) {
+      // Xử lý các khung giờ biểu diễn đơn lẻ (ví dụ: '7h', '8h', '07:00', '7')
+      const startMin = parseSlotTimePart(parts[0]);
+      if (startMin !== null && startMin >= 0 && startMin < 24 * 60) {
+        let endMin = startMin + 60;
+        if (startMin === 21 * 60) {
+          endMin = 21 * 60 + 30; // 21h - 21h30
+        }
+        const canonical = `${formatMinutesToSlotTime(startMin)}-${formatMinutesToSlotTime(endMin)}`;
+        result = { startMin, endMin, canonical };
+      }
     }
   }
 
-  return null;
+  if (SLOT_RANGE_CACHE.size > 512) {
+    SLOT_RANGE_CACHE.clear();
+  }
+  SLOT_RANGE_CACHE.set(slot, result);
+  return result;
 }
 
 // Kiểm tra 2 khung giờ có bị trùng lặp hoặc giao thoa thời gian với nhau không
@@ -328,9 +344,99 @@ export function getProductModelCode(name: string, fallbackCode?: string): string
 
 export const YAXIS_DOMAIN: [number, "auto"] = [0, "auto"];
 
-// Bộ nhớ đệm O(1) tăng tốc độ nhận diện Canonical Key cho Model (tách theo prodList để không bị cache cũ khi dữ liệu cập nhật)
-const canonicalKeyCacheByList = new WeakMap<readonly any[], Map<string, string>>();
+// Nhận diện sản phẩm mô hình (mock-up) để không bao giờ gộp nhầm với thành phẩm cùng mã model
+export function isMockupProductInfo(name?: string, code?: string): boolean {
+  const n = String(name || "").normalize("NFC").toLowerCase();
+  const c = String(code || "").trim().toUpperCase();
+  return (
+    c.startsWith("MMKRO") ||
+    c.startsWith("MMLN") ||
+    n.includes("mô hình") ||
+    n.includes("mo hinh")
+  );
+}
+
+// Nhận diện sản phẩm nhóm RMA (tách biệt với thành phẩm RO/MLN thông thường cùng số model)
+export function isRmaProductInfo(group?: string, name?: string, code?: string, id?: string): boolean {
+  const g = String(group || "").trim().toUpperCase();
+  if (g === "RMA") return true;
+  const c = String(code || "").trim().toUpperCase();
+  const i = String(id || "").trim().toUpperCase();
+  const n = String(name || "").normalize("NFC").toUpperCase();
+  return (
+    c.startsWith("RMA") ||
+    i.startsWith("RMA") ||
+    /(^|[\s\-_\/])RMA($|[\s\-_\/0-9])/.test(c) ||
+    /(^|[\s\-_\/])RMA($|[\s\-_\/0-9])/.test(n)
+  );
+}
+
+export function getProductDedupKey(p?: { id?: string; name?: string; code?: string; group?: string } | null): string {
+  if (!p) return "";
+  const isMockup = isMockupProductInfo(p.name, p.code || p.id);
+  const isRma = isRmaProductInfo(p.group, p.name, p.code, p.id);
+  const groupKey = isRma ? "RMA" : String(p.group || "").trim().toUpperCase() || "GEN";
+  const modelCode =
+    getProductModelCode(p.name || "", p.code || "").toUpperCase() ||
+    cleanModelCode(p.code || "").toUpperCase() ||
+    String(p.id || "").trim().toUpperCase();
+  return modelCode ? `${isMockup ? "MOCKUP" : "PROD"}:${groupKey}:${modelCode}` : "";
+}
+
+export function isSameProductDefinition(
+  a?: { id?: string; name?: string; code?: string; group?: string } | null,
+  b?: { id?: string; name?: string; code?: string; group?: string } | null
+): boolean {
+  if (!a || !b) return false;
+  if (a.id && b.id && String(a.id).trim().toUpperCase() === String(b.id).trim().toUpperCase()) {
+    // Không coi cùng ID là cùng định nghĩa nếu 1 bên là mô hình rõ ràng và bên kia là thành phẩm rõ ràng
+    const aHasMeta = Boolean(a.name || a.code);
+    const bHasMeta = Boolean(b.name || b.code);
+    if (!aHasMeta || !bHasMeta) return true;
+    return isMockupProductInfo(a.name, a.code) === isMockupProductInfo(b.name, b.code);
+  }
+  const ka = getProductDedupKey(a);
+  const kb = getProductDedupKey(b);
+  return Boolean(ka && kb && ka === kb);
+}
+
+interface CanonicalKeyCacheEntry {
+  snapshot: Array<{ id: any; code: any; name: any; group: any }>;
+  map: Map<string, string>;
+}
+
+// Bộ nhớ đệm O(1) tăng tốc độ nhận diện Canonical Key cho Model (kiểm tra snapshot để phản ánh ngay khi danh mục cập nhật cùng length)
+const canonicalKeyCacheByList = new WeakMap<readonly any[], CanonicalKeyCacheEntry>();
 const emptyListCanonicalCache = new Map<string, string>();
+
+function getCanonicalCacheMap(prodList: any[]): Map<string, string> {
+  if (!Array.isArray(prodList) || prodList.length === 0) {
+    return emptyListCanonicalCache;
+  }
+  const existing = canonicalKeyCacheByList.get(prodList);
+  if (existing && existing.snapshot.length === prodList.length) {
+    let valid = true;
+    for (let i = 0; i < prodList.length; i++) {
+      const p = prodList[i];
+      const s = existing.snapshot[i];
+      if (!p || p.id !== s.id || p.code !== s.code || p.name !== s.name || p.group !== s.group) {
+        valid = false;
+        break;
+      }
+    }
+    if (valid) return existing.map;
+  }
+
+  const snapshot = prodList.map((p) => ({
+    id: p?.id,
+    code: p?.code,
+    name: p?.name,
+    group: p?.group,
+  }));
+  const map = new Map<string, string>();
+  canonicalKeyCacheByList.set(prodList, { snapshot, map });
+  return map;
+}
 
 // Lấy Canonical Key đại diện duy nhất cho một Model
 export function getCanonicalProductKey(prodOrId: any, prodList: any[] = []): string {
@@ -345,18 +451,7 @@ export function getCanonicalProductKey(prodOrId: any, prodList: any[] = []): str
   const c = String(prodOrId).trim().toUpperCase();
   if (!c) return "";
 
-  let listCache: Map<string, string>;
-  if (Array.isArray(prodList) && prodList.length > 0) {
-    const existing = canonicalKeyCacheByList.get(prodList);
-    if (existing) {
-      listCache = existing;
-    } else {
-      listCache = new Map<string, string>();
-      canonicalKeyCacheByList.set(prodList, listCache);
-    }
-  } else {
-    listCache = emptyListCanonicalCache;
-  }
+  const listCache = getCanonicalCacheMap(prodList);
 
   const cached = listCache.get(c);
   if (cached !== undefined) {
@@ -425,7 +520,8 @@ export function isCorruptedLogProduct(
   return false;
 }
 
-// Khử trùng lặp danh mục sản phẩm hoàn toàn (chỉ giữ 1 bản ghi duy nhất cho mỗi model)
+// Khử trùng lặp danh mục sản phẩm hoàn toàn nhưng KHÔNG BAO GIỜ gộp nhầm mô hình (MMKRO/MMLN),
+// thành phẩm (RMV/MLN), và dòng RMA cùng số model (ví dụ: SHA76222KL 0.90 vs 2.25 vs 6.02).
 export function deduplicateProductDefinitions<T extends { id?: string; name?: string; code?: string; group?: string; factor?: number; price?: number; description?: string }>(prods: T[]): T[] {
   if (!prods || prods.length === 0) return [];
   const validProds = prods.filter((p) => !isCorruptedLogProduct(p));
@@ -433,7 +529,7 @@ export function deduplicateProductDefinitions<T extends { id?: string; name?: st
   const groups = new Map<string, T[]>();
 
   for (const p of validProds) {
-    const key = getProductModelCode(p.name || "", p.code || "").toUpperCase() || cleanModelCode(p.code || "").toUpperCase() || (p.id || "");
+    const key = getProductDedupKey(p) || String(p.id || "");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(p);
   }
@@ -510,40 +606,94 @@ export function calculateModelTotalActual(hourlyActuals?: { [k: string]: number 
   return Object.values(canonical).reduce((sum, val) => sum + val, 0);
 }
 
-// Hàm đảm bảo 1 bảng nhật ký ca KHÔNG BAO GIỜ có 2 model sản xuất trùng nhau, giữ thứ tự ổn định không nhảy
+function isAlreadyCanonicalPositiveHourly(hourlyActuals?: { [k: string]: number } | null): boolean {
+  if (!hourlyActuals || typeof hourlyActuals !== 'object') return false;
+  const seen = new Set<string>();
+  for (const k in hourlyActuals) {
+    if (!Object.prototype.hasOwnProperty.call(hourlyActuals, k)) continue;
+    if (!k) return false;
+    const raw = hourlyActuals[k];
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return false;
+    const parsed = parseSlotRange(k);
+    const canonicalKey = parsed ? parsed.canonical : k.trim().toLowerCase();
+    if (k !== canonicalKey || seen.has(canonicalKey)) return false;
+    seen.add(canonicalKey);
+  }
+  return true;
+}
+
+// Hàm đảm bảo 1 bảng nhật ký ca KHÔNG BAO GIỜ có 2 model sản xuất trùng nhau trong cùng phạm vi LSX/lô,
+// đồng thời vẫn giữ riêng 2 lô/LSX khác nhau cùng model hoặc mô hình (MMKRO) vs thành phẩm (RMV).
 export function deduplicateFormModelItems(items: FormModelItem[], prodList: any[] = []): FormModelItem[] {
   if (!items || items.length === 0) return [];
   const result: FormModelItem[] = [];
   const keyToIndex = new Map<string, number>();
+  const seenIds = new Set<string>();
+
+  const prodByKey = new Map<string, any>();
+  if (prodList && prodList.length > 0) {
+    for (const p of prodList) {
+      const idKey = String(p?.id || '').trim().toUpperCase();
+      if (idKey && !prodByKey.has(idKey)) prodByKey.set(idKey, p);
+    }
+    for (const p of prodList) {
+      const codeKey = String(p?.code || '').trim().toUpperCase();
+      if (codeKey && !prodByKey.has(codeKey)) prodByKey.set(codeKey, p);
+    }
+  }
 
   for (const item of items) {
     if (!item.productId) continue;
-    const modelKey = getCanonicalProductKey(item.productId, prodList) || String(item.productId).trim().toUpperCase();
-    const existingIndex = keyToIndex.get(modelKey);
+    const rawIdUpper = String(item.productId).trim().toUpperCase();
+    const matchedProd = prodByKey.get(rawIdUpper);
+    const prodCode = String(matchedProd?.code || item.productId || '').trim().toUpperCase();
+    const prodName = String(matchedProd?.name || '').normalize('NFC').toLowerCase();
+    const isMockup = prodCode.startsWith('MMKRO') || prodCode.startsWith('MMLN') || prodName.includes('mô hình') || prodName.includes('mo hinh');
+    const scopeRaw = item.lsx || item.orderCode || item.orderNo || item.batchCode || item.lotCode || item.planBatch || '';
+    const scopeKey = String(scopeRaw).trim().toUpperCase().replace(/\s+/g, '');
 
-    // Chuẩn hóa slot keys sạch hoàn toàn
-    const cleanActuals = canonicalizeHourlyActuals(item.hourlyActuals);
+    const canonicalBase = getCanonicalProductKey(item.productId, prodList) || rawIdUpper;
+    const kindPrefix = isMockup ? 'MOCKUP:' : 'PROD:';
+    const modelKey = scopeKey
+      ? `${kindPrefix}${canonicalBase}::SCOPE:${scopeKey}`
+      : `${kindPrefix}${canonicalBase}`;
+    const existingIndex = keyToIndex.get(modelKey);
 
     if (existingIndex === undefined) {
       const newIndex = result.length;
       keyToIndex.set(modelKey, newIndex);
-      const uniqueId = item.id && !result.some(r => r.id === item.id) ? item.id : `model_item_${modelKey}_${newIndex}`;
-      result.push({
-        ...item,
-        id: uniqueId,
-        hourlyActuals: cleanActuals
-      });
+      const hasUniqueId = Boolean(item.id) && !seenIds.has(item.id);
+      if (hasUniqueId && isAlreadyCanonicalPositiveHourly(item.hourlyActuals)) {
+        seenIds.add(item.id);
+        result.push(item);
+      } else {
+        const cleanActuals = canonicalizeHourlyActuals(item.hourlyActuals);
+        const uniqueId = hasUniqueId ? item.id : `model_item_${modelKey}_${newIndex}`;
+        seenIds.add(uniqueId);
+        result.push({
+          ...item,
+          id: uniqueId,
+          hourlyActuals: cleanActuals
+        });
+      }
     } else {
-      // Khi model bị trùng lặp trong mảng, gộp giá trị lớn nhất của từng khung giờ (chống cộng dồn gấp đôi số lượng)
+      // Khi model bị trùng lặp trong mảng (cùng phạm vi LSX/lô), gộp giá trị lớn nhất của từng khung giờ (chống cộng dồn gấp đôi)
+      const cleanActuals = canonicalizeHourlyActuals(item.hourlyActuals);
       const existing = result[existingIndex];
       const mergedActuals: { [k: string]: number } = { ...existing.hourlyActuals };
       Object.entries(cleanActuals).forEach(([k, v]) => {
         mergedActuals[k] = Math.max(mergedActuals[k] || 0, v);
       });
+      const existingOverride = (existing.delayedWeeklyQty !== undefined && existing.delayedWeeklyQty !== null && Number(existing.delayedWeeklyQty) > 0)
+        ? Number(existing.delayedWeeklyQty)
+        : undefined;
+      const incomingOverride = (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null && Number(item.delayedWeeklyQty) > 0)
+        ? Number(item.delayedWeeklyQty)
+        : undefined;
       result[existingIndex] = {
         ...existing,
         dailyPlan: Math.max(existing.dailyPlan || 0, item.dailyPlan || 0),
-        delayedWeeklyQty: existing.delayedWeeklyQty !== undefined ? existing.delayedWeeklyQty : item.delayedWeeklyQty,
+        delayedWeeklyQty: existingOverride !== undefined ? existingOverride : incomingOverride,
         note: existing.note || item.note,
         hourlyActuals: canonicalizeHourlyActuals(mergedActuals),
       };
@@ -553,40 +703,116 @@ export function deduplicateFormModelItems(items: FormModelItem[], prodList: any[
   return result;
 }
 
-export function resolveLogEquivalentFactor(log: { productId?: string; productName?: string; equivalentFactor?: number }, productsList?: any[]): number {
-  const pName = String(log.productName || "").toUpperCase().replace(/\s+/g, "");
-  const pId = String(log.productId || "").toUpperCase().replace(/\s+/g, "");
+export function resolveLogEquivalentFactor(
+  log: {
+    productId?: string;
+    productName?: string;
+    productCode?: string;
+    code?: string;
+    productGroup?: string;
+    group?: string;
+    equivalentFactor?: number;
+  },
+  productsList?: any[]
+): number {
+  const rawId = String(log.productId || "").trim();
+  const rawName = String(log.productName || "").trim();
+  const rawCode = String(log.productCode || log.code || "").trim();
+  const rawGroup = String(log.productGroup || log.group || "").trim();
 
-  if (
-    pName.includes("SHA76656") ||
-    pId.includes("SHA76656") ||
-    pId.includes("RMVSHA76656") ||
-    pId === "MLN-11" ||
-    pId === "MLN11"
-  ) {
-    return 2.40;
-  }
+  const pNameUpper = rawName.toUpperCase().replace(/\s+/g, "");
+  const pIdUpper = rawId.toUpperCase().replace(/\s+/g, "");
+  const pCodeUpper = rawCode.toUpperCase().replace(/\s+/g, "");
 
   if (productsList && productsList.length > 0) {
-    const matched = productsList.find((p: any) => {
-      const codeClean = String(p.code || "").toUpperCase().replace(/\s+/g, "");
-      const nameClean = String(p.name || "").toUpperCase().replace(/\s+/g, "");
-      const idClean = String(p.id || "").toUpperCase().replace(/\s+/g, "");
-      return (
-        idClean === pId ||
-        (codeClean && (codeClean === pId || pName.includes(codeClean))) ||
-        (nameClean && (nameClean === pName || pName.includes(nameClean) || nameClean.includes(pName)))
+    const logIsMockup = isMockupProductInfo(rawName, rawCode || rawId);
+    const logIsExplicitFinished =
+      pCodeUpper.startsWith("RMV") ||
+      pCodeUpper.startsWith("RMA") ||
+      pCodeUpper.startsWith("BBD") ||
+      pIdUpper.startsWith("RMV") ||
+      pIdUpper.startsWith("RMA") ||
+      pIdUpper.startsWith("BBD") ||
+      (Boolean(rawName) && !logIsMockup);
+    const logIsRma = isRmaProductInfo(rawGroup, rawName, rawCode, rawId);
+
+    const hasValidFactor = (p: any) =>
+      p && typeof p.factor === "number" && Number.isFinite(p.factor) && p.factor > 0;
+
+    // 1. Khớp chính xác productId (chỉ bỏ qua tạm nếu ID trỏ vào mô hình nhưng log ghi rõ là thành phẩm, hoặc ngược lại)
+    let contradictoryIdMatch: any = null;
+    if (pIdUpper) {
+      const byId = productsList.find(
+        (p: any) => String(p?.id || "").toUpperCase().replace(/\s+/g, "") === pIdUpper
       );
-    });
-    if (matched && typeof matched.factor === "number" && matched.factor > 0) {
-      if (
-        matched.id === "mln-11" ||
-        String(matched.code || "").includes("SHA76656") ||
-        String(matched.name || "").includes("SHA76656")
-      ) {
-        return 2.40;
+      if (byId) {
+        const matchIsMockup = isMockupProductInfo(byId.name, byId.code);
+        const contradicts =
+          (logIsMockup && !matchIsMockup) || (logIsExplicitFinished && matchIsMockup);
+        if (!contradicts && hasValidFactor(byId)) {
+          return byId.factor;
+        }
+        if (contradicts) {
+          contradictoryIdMatch = byId;
+        }
       }
-      return matched.factor;
+    }
+
+    // 2. Khớp chính xác raw code (phân biệt rõ MMKRO / RMV / RMA)
+    const codeTarget = pCodeUpper || pIdUpper;
+    if (codeTarget) {
+      const byExactCode = productsList.find(
+        (p: any) => String(p?.code || "").toUpperCase().replace(/\s+/g, "") === codeTarget
+      );
+      if (byExactCode && hasValidFactor(byExactCode)) {
+        return byExactCode.factor;
+      }
+    }
+
+    // 3. Khớp theo (isMockup, isRma, modelCode) — không bao giờ lấy hệ số mô hình cho thành phẩm
+    const targetModelTokens = [
+      rawCode ? getProductModelCode(rawCode) : "",
+      rawName ? getProductModelCode(rawName, rawCode) : "",
+      rawId ? getProductModelCode(rawId) : "",
+      rawCode ? cleanModelCode(rawCode) : "",
+      rawId ? cleanModelCode(rawId) : "",
+    ]
+      .map((s) => String(s || "").trim().toUpperCase())
+      .filter(Boolean);
+
+    for (const token of targetModelTokens) {
+      const candidates = productsList.filter((p: any) => {
+        if (!p) return false;
+        const pCanonical = getProductModelCode(p.name || "", p.code || "").toUpperCase();
+        const pCleanCode = cleanModelCode(p.code || "").toUpperCase();
+        if (pCanonical !== token && pCleanCode !== token) return false;
+        return isMockupProductInfo(p.name, p.code) === logIsMockup;
+      });
+      if (candidates.length > 0) {
+        const preferred =
+          candidates.find((p: any) => isRmaProductInfo(p.group, p.name, p.code, p.id) === logIsRma) ||
+          candidates[0];
+        if (hasValidFactor(preferred)) {
+          return preferred.factor;
+        }
+      }
+    }
+
+    // 4. Khớp chính xác tên chuẩn hóa cùng loại (mô hình vs thành phẩm)
+    if (pNameUpper) {
+      const byExactName = productsList.find((p: any) => {
+        if (!p) return false;
+        const nameClean = String(p.name || "").toUpperCase().replace(/\s+/g, "");
+        return nameClean === pNameUpper && isMockupProductInfo(p.name, p.code) === logIsMockup;
+      });
+      if (byExactName && hasValidFactor(byExactName)) {
+        return byExactName.factor;
+      }
+    }
+
+    // Không fallback sang mô hình nếu log ghi rõ là thành phẩm
+    if (contradictoryIdMatch && !logIsExplicitFinished && hasValidFactor(contradictoryIdMatch)) {
+      return contradictoryIdMatch.factor;
     }
   }
 

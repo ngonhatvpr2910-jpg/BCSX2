@@ -157,7 +157,7 @@ export const SUNHOUSE_PRODUCTS: ProductDefinition[] = [
     name: "Máy lọc nước RO UltraPURE Sunhouse 11 lõi SHA76222KL",
     group: "MLN",
     code: "RMVSHA76222KL",
-    factor: 2.40,
+    factor: 2.25,
     description: "Máy lọc nước RO UltraPURE Sunhouse 11 lõi SHA76222KL."
   },
   {

@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
+import { normalizeShiftKey, resolveProductRecord } from './remainingCalc';
 import * as XLSX from 'xlsx';
 import {
   ResponsiveContainer,
@@ -374,33 +375,19 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     return map;
   }, [attendanceLogs]);
 
-  // O(1) product lookup & factor cache (eliminates O(days * plan * products^2) freeze)
+  // O(1) product lookup & factor cache (keeps mockup MMKRO/MMLN, finished good RMV, and RMA separate)
   const productCatalog = useMemo(() => {
     const execPool = [...products, ...SUNHOUSE_PRODUCTS];
-    const byIdExact = new Map<string, ProductDefinition>();
-    const byCanonicalKey = new Map<string, ProductDefinition>();
     const resolvedCache = new Map<string, ProductDefinition | undefined>();
     const factorCache = new Map<string, number>();
-
-    const indexList = (list: ProductDefinition[]) => {
-      for (const p of list) {
-        if (!p) continue;
-        if (p.id && !byIdExact.has(p.id)) byIdExact.set(p.id, p);
-        const key = getCanonicalProductKey(p, execPool);
-        if (key && !byCanonicalKey.has(key)) byCanonicalKey.set(key, p);
-      }
-    };
-    indexList(products);
-    indexList(SUNHOUSE_PRODUCTS);
 
     const resolveProduct = (prodId?: string): ProductDefinition | undefined => {
       if (!prodId) return undefined;
       if (resolvedCache.has(prodId)) return resolvedCache.get(prodId);
-      let found = byIdExact.get(prodId);
-      if (!found) {
-        const key = getCanonicalProductKey(prodId, execPool);
-        if (key) found = byCanonicalKey.get(key);
-      }
+      const found =
+        resolveProductRecord(prodId, products) ||
+        resolveProductRecord(prodId, SUNHOUSE_PRODUCTS) ||
+        undefined;
       resolvedCache.set(prodId, found);
       return found;
     };
@@ -408,9 +395,11 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const resolveFactor = (log: {
       productId?: string;
       productName?: string;
+      productCode?: string;
+      productGroup?: string;
       equivalentFactor?: number;
     }): number => {
-      const fKey = `${log.productId || ''}|${log.productName || ''}|${log.equivalentFactor ?? ''}`;
+      const fKey = `${log.productId || ''}|${log.productName || ''}|${log.productCode || ''}|${log.productGroup || ''}|${log.equivalentFactor ?? ''}`;
       const cached = factorCache.get(fKey);
       if (cached !== undefined) return cached;
       const val = resolveLogEquivalentFactor(log, products);
@@ -720,7 +709,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
 
     // Live draft merge
     if (dateStr === formDate) {
-      const hasSaved = rawLogs.some((l) => l.shift === formShift && getGroupForLog(l) === line);
+      const hasSaved = rawLogs.some((l) => normalizeShiftKey(l.shift) === normalizeShiftKey(formShift) && getGroupForLog(l) === line);
       const formHasModel = formModelItems.some((item) => {
         const p = productCatalog.resolveProduct(item.productId);
         return (

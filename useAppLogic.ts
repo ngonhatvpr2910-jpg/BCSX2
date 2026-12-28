@@ -7,6 +7,17 @@ import {
   INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS, SUNHOUSE_LINES, HISTORICAL_2025, HISTORICAL_2026, CURRENT_STATE_SUMMARY, INITIAL_PRODUCTION_LOGS, WEEKLY_ATTENDANCE, MONTHLY_SCRAP_REPORT, WEEKLY_SCRAP_REPORT, WEEKLY_DCLR_ERROR_RATE, MONTHLY_DCLR_ERROR_RATE, INITIAL_GAS_DAILY_REPORTS, INITIAL_ASSEMBLY_DAILY_REPORTS, INITIAL_WORKERS, INITIAL_ATTENDANCE
 } from './data';
 import { getFridayToThursdayWeeksForMonth, getStandardYearWeeks, getYearWeeks, getWeeksInMonth, getShiftSlots, EXCEL_STANDARD_SLOTS, formatSlotLabel, getProductModelCode, FormModelItem, isValidHourlySlot, isSameProduct, isCorruptedLogProduct, deduplicateFormModelItems, deduplicateProductDefinitions, cleanModelCode, getCanonicalProductKey, getModelSlotActual, calculateModelTotalActual, areSlotsOverlapping, deduplicateAndSortSlots, parseSlotRange, canonicalizeHourlyActuals, resolveLogEquivalentFactor } from './appUtils';
+import {
+  buildProductionLogsAggIndex,
+  calculateDateActualWithDraft,
+  calculatePreviousDaysTotals,
+  calculateRowRemaining,
+  getDraftItemActualUnits,
+  getScopedProductKey,
+  isSameScopedProduct,
+  resolveProductRecord,
+  type PrevDaysTotals,
+} from './remainingCalc';
 import * as storage from './storage';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 
@@ -693,52 +704,32 @@ const [isScrolled, setIsScrolled] = useState(false);
       }
     }
 
-    const catalogPool = [...products, ...SUNHOUSE_PRODUCTS];
+    // Không tự động đổi productId hay migrate/ghi đè ngược các bản ghi production_logs/monthly_plan cũ lên Supabase khi tải app.
     const logSig = `${products.length}:${productionLogs.length}`;
     if (logSig !== sanitizedLogsSigRef.current && productionLogs.length > 0) {
       sanitizedLogsSigRef.current = logSig;
       let logsChanged = false;
-      const changedLogs: ProductionLog[] = [];
       const sanitized = productionLogs.map((log) => {
-        const matchedProd =
-          products.find((p) => p.id === log.productId) ||
-          products.find((p) => isSameProduct(p.id, log.productId, catalogPool));
-        const targetProdId = matchedProd ? matchedProd.id : log.productId;
         const cleanHourly = canonicalizeHourlyActuals(log.hourlyActuals);
         const hourlySum = calculateModelTotalActual(cleanHourly);
         const actualUnits = hourlySum > 0 ? hourlySum : (Number(log.actualUnits) || 0);
-        const factor = resolveLogEquivalentFactor(log, catalogPool);
-        const equivalentProducts = Math.round(actualUnits * factor);
         if (
-          targetProdId !== log.productId ||
           actualUnits !== log.actualUnits ||
-          equivalentProducts !== log.equivalentProducts ||
-          factor !== log.equivalentFactor ||
           Object.keys(cleanHourly).length !== Object.keys(log.hourlyActuals || {}).length
         ) {
           logsChanged = true;
-          const fixedLog = {
+          const factor = Number(log.equivalentFactor) || 1;
+          return {
             ...log,
-            productId: targetProdId,
-            equivalentFactor: factor,
             hourlyActuals: cleanHourly,
             actualUnits,
-            equivalentProducts,
+            equivalentProducts: Math.round(actualUnits * factor),
           };
-          changedLogs.push(fixedLog);
-          return fixedLog;
         }
         return log;
       });
       if (logsChanged) {
         setProductionLogs(sanitized);
-        // Chỉ upsert các dòng thực sự thay đổi thay vì ghi lại toàn bộ lịch sử nhật ký ca
-        if (changedLogs.length <= 200) {
-          void storage.upsertProductionLogs(changedLogs);
-        } else {
-          void storage.saveAllProductionLogs(sanitized);
-        }
-        setTimeout(() => syncHistoryRef.current?.(sanitized), 50);
       }
     }
 
@@ -753,23 +744,8 @@ const [isScrolled, setIsScrolled] = useState(false);
             changed = true;
             continue;
           }
-          const matchedProd =
-            products.find((p) => p.id === prodId) ||
-            products.find((p) => isSameProduct(p.id, prodId, catalogPool));
-          const targetId = matchedProd ? matchedProd.id : prodId;
-          if (targetId !== prodId) changed = true;
-          if (!nextMonth[targetId]) {
-            nextMonth[targetId] = { ...(dayRec || {}) };
-          } else {
-            changed = true;
-            for (const [dKey, dVal] of Object.entries(dayRec || {})) {
-              const dNum = Number(dKey);
-              const qty = Number(dVal) || 0;
-              if (qty > 0) {
-                nextMonth[targetId][dNum] = Math.max(Number(nextMonth[targetId][dNum]) || 0, qty);
-              }
-            }
-          }
+          // Giữ nguyên chính xác khóa prodId để không tự ý gộp/migration key cũ (ví dụ mln-01 vs mln-05)
+          nextMonth[prodId] = { ...(dayRec || {}) };
         }
         nextPlan[ym] = nextMonth;
       }
@@ -1475,7 +1451,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     return [
       {
         id: "item-init",
-        productId: "mln-01",
+        productId: "mln-05",
         dailyPlan: 0,
         hourlyActuals: {
           "8H - 9H": 0,
@@ -1526,7 +1502,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       let sumEqRMA = 0;
       
       formModelItems.forEach(item => {
-        const p = products.find(x => x.id === item.productId) || products[0];
+        const p = resolveProductRecord(item, products);
         if (!p) return;
         if (p.group === "RMA") {
           sumEqRMA += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
@@ -1556,7 +1532,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Tính cho BG
       let sumEqBG = 0;
       formModelItems.forEach(item => {
-        const p = products.find(x => x.id === item.productId) || products[0];
+        const p = resolveProductRecord(item, products);
+        if (!p) return;
         if (p.group === "BG") {
           sumEqBG += Math.round((item.hourlyActuals[slot] || 0) * p.factor);
         }
@@ -1731,7 +1708,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       setFormModelItems((prev) => {
         const mergedList = cleanItems.map((incoming) => {
           const localItem = prev.find(
-            (li) => isSameProduct(li.productId, incoming.productId, currentProducts) || li.id === incoming.id
+            (li) => li.id === incoming.id || isSameScopedProduct(li, incoming, currentProducts)
           );
           if (!localItem) return incoming;
 
@@ -1790,7 +1767,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         // Khi replaceItems=true (bản nháp chính thức từ Supabase), chỉ giữ dòng local nếu người dùng đang trực tiếp nhập/thêm đúng dòng đó
         prev.forEach((localItem) => {
           const exists = mergedList.some(
-            (mi) => isSameProduct(mi.productId, localItem.productId, currentProducts) || mi.id === localItem.id
+            (mi) => mi.id === localItem.id || isSameScopedProduct(mi, localItem, currentProducts)
           );
           if (!exists) {
             const isActivelyEditingRow = Boolean(
@@ -3652,96 +3629,52 @@ const [isScrolled, setIsScrolled] = useState(false);
   }, [gasDailyReports, assemblyDailyReports]);
 
 
-  // 1. Tối ưu hóa hiệu năng cực đại: Lập chỉ mục O(1) sản lượng thực tế theo (productId_date) và (canonicalKey_date)
-  const productionLogsAggMap = useMemo(() => {
-    const map = new Map<string, number>();
-    for (let i = 0; i < productionLogs.length; i++) {
-      const l = productionLogs[i];
-      if (!l.date || !l.productId) continue;
-      const units = Number(l.actualUnits) || 0;
-      const k = `${l.productId}_${l.date}`;
-      map.set(k, (map.get(k) || 0) + units);
-
-      const canonicalKey = getCanonicalProductKey(l.productId, products) || cleanModelCode(l.productId);
-      if (canonicalKey) {
-        const ck = `${canonicalKey}_${l.date}`;
-        map.set(ck, (map.get(ck) || 0) + units);
-      }
-    }
-    return map;
+  // 1. Chỉ mục O(1) tổng hợp sản lượng thực tế theo ngày đã khử trùng lặp (KHÔNG cộng đôi productId và canonicalKey)
+  const productionLogsAggIndex = useMemo(() => {
+    return buildProductionLogsAggIndex(productionLogs, products);
   }, [productionLogs, products]);
 
-  // 2. Bộ nhớ cache kết quả tính lũy kế nợ tồn để không bao giờ quét mảng trùng lặp
+  // 2. Bộ nhớ cache kết quả tính lũy kế nợ tồn (đầy đủ KH/TH quá khứ) để không quét mảng trùng lặp khi nhập ô
   const prevDayLeftoverCache = useMemo(() => {
-    return new Map<string, number>();
-  }, [productionLogsAggMap, monthlyPlan]);
+    return new Map<string, PrevDaysTotals>();
+  }, [productionLogsAggIndex, monthlyPlan]);
+
+  // Helper tính đầy đủ tổng KH/TH quá khứ và chênh lệch lũy kế (KHSX quá khứ - Thực tế quá khứ)
+  // Hỗ trợ tách biệt phạm vi LSX/lô khi truyền targetItem.
+  const getPrevDayTotals = useCallback((productId: string, currentDateStr: string, targetItem?: FormModelItem): PrevDaysTotals => {
+    if (!productId || !currentDateStr) {
+      return { totalPlanPast: 0, totalActualPast: 0, netPastBalance: 0, priorLeftover: 0 };
+    }
+    const target = targetItem || productId;
+    const scopeKey = getScopedProductKey(target, products);
+    const cacheKey = `net_${scopeKey || productId}_${currentDateStr}`;
+    const cached = prevDayLeftoverCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+
+    const totals = calculatePreviousDaysTotals({
+      target,
+      currentDateStr,
+      monthlyPlan,
+      products,
+      aggIndex: productionLogsAggIndex,
+    });
+    prevDayLeftoverCache.set(cacheKey, totals);
+    return totals;
+  }, [monthlyPlan, productionLogsAggIndex, prevDayLeftoverCache, products]);
 
   // Helper tính chênh lệch lũy kế kế hoạch quá khứ và thực tế quá khứ (KHSX quá khứ - Thực tế quá khứ)
+  // Hỗ trợ tách biệt phạm vi LSX/lô khi truyền targetItem.
   // Nếu net > 0: nợ KH (trễ KH)
-  // Nếu net < 0: chạy trước KHSX (đã sản xuất vượt/trước KHSX)
-  const getPrevDayNetBalance = useCallback((productId: string, currentDateStr: string): number => {
-    if (!productId || !currentDateStr) return 0;
-    const cacheKey = `net_${productId}_${currentDateStr}`;
-    if (prevDayLeftoverCache.has(cacheKey)) {
-      return prevDayLeftoverCache.get(cacheKey)!;
-    }
-
-    const parts = currentDateStr.split("-");
-    if (parts.length !== 3) return 0;
-    const year = parts[0];
-    const month = parts[1];
-    const ym = `${year}-${month}`;
-    const currentMonthPlan = monthlyPlan[ym] || {};
-    const currentDayNum = parseInt(parts[2], 10);
-    if (isNaN(currentDayNum) || currentDayNum <= 1) return 0;
-
-    const targetCanonicalKey = getCanonicalProductKey(productId, products) || cleanModelCode(productId);
-
-    const matchingPlanKeys: string[] = [];
-    if (currentMonthPlan[productId]) {
-      matchingPlanKeys.push(productId);
-    }
-    Object.keys(currentMonthPlan).forEach(k => {
-      if (k !== productId) {
-        if (isSameProduct(k, productId, products) || (targetCanonicalKey && getCanonicalProductKey(k, products) === targetCanonicalKey)) {
-          matchingPlanKeys.push(k);
-        }
-      }
-    });
-
-    let totalPlanPast = 0;
-    let totalActualPast = 0;
-
-    for (let d = 1; d < currentDayNum; d++) {
-      const dayStr = `${year}-${month}-${String(d).padStart(2, '0')}`;
-      let dayPlan = 0;
-      if (matchingPlanKeys.length > 0) {
-        for (const k of matchingPlanKeys) {
-          dayPlan = Math.max(dayPlan, Number(currentMonthPlan[k]?.[d]) || 0);
-        }
-      } else if (currentMonthPlan[productId]) {
-        dayPlan = Number(currentMonthPlan[productId]?.[d]) || 0;
-      }
-      totalPlanPast += dayPlan;
-
-      let dayActual = 0;
-      if (targetCanonicalKey) {
-        dayActual = productionLogsAggMap.get(`${targetCanonicalKey}_${dayStr}`) || 0;
-      }
-      if (dayActual === 0) {
-        dayActual = productionLogsAggMap.get(`${productId}_${dayStr}`) || 0;
-      }
-      totalActualPast += dayActual;
-    }
-
-    const net = totalPlanPast - totalActualPast;
-    prevDayLeftoverCache.set(cacheKey, net);
-    return net;
-  }, [monthlyPlan, productionLogsAggMap, prevDayLeftoverCache, products]);
+  // Nếu net < 0: chạy trước KHSX (đã sản xuất trước KHSX)
+  const getPrevDayNetBalance = useCallback((productId: string, currentDateStr: string, targetItem?: FormModelItem): number => {
+    return getPrevDayTotals(productId, currentDateStr, targetItem).netPastBalance;
+  }, [getPrevDayTotals]);
 
   // Helper cho ô hiển thị "Trễ KH" (chỉ lấy nợ > 0, không hiển thị âm)
-  const getPrevDayLeftover = useCallback((productId: string, currentDateStr: string): number => {
-    const net = getPrevDayNetBalance(productId, currentDateStr);
+  const getPrevDayLeftover = useCallback((productId: string, currentDateStr: string, targetItem?: FormModelItem): number => {
+    const net = getPrevDayNetBalance(productId, currentDateStr, targetItem);
     return Math.max(0, net);
   }, [getPrevDayNetBalance]);
 
@@ -3766,37 +3699,34 @@ const [isScrolled, setIsScrolled] = useState(false);
     let totalRemainingQtyBG = 0;
     let totalRevenue = 0;
 
-    formModelItems.forEach((item) => {
-      const prodDef = products.find((p) => p.id === item.productId) || products[0];
-      if (!prodDef) return;
-      const modelActual = formSlots.length > 0
-        ? formSlots.reduce((sum, slot) => sum + getModelSlotActual(item.hourlyActuals, slot), 0)
-        : calculateModelTotalActual(item.hourlyActuals);
-      const modelEq = Math.round(modelActual * prodDef.factor);
-      const revenue = modelActual * (prodDef.price || 0);
+    const dedupedFormItems = deduplicateFormModelItems(formModelItems, products);
+
+    dedupedFormItems.forEach((item) => {
+      const prodDef = resolveProductRecord(item, products);
+      const effectiveGroup = prodDef?.group || "MLN";
+      const effectiveFactor = Number(prodDef?.factor) || 1;
+      const effectivePrice = Number(prodDef?.price) || 0;
+      const modelActual = getDraftItemActualUnits(item, formSlots);
+      const modelEq = Math.round(modelActual * effectiveFactor);
+      const revenue = modelActual * effectivePrice;
       totalActualQty += modelActual;
       totalEqQty += modelEq;
       totalRevenue += revenue;
-      totalPlanQty += (item.dailyPlan || 0);
-      
-      const delayedVal = Math.max(
-        0,
-        (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-          ? Number(item.delayedWeeklyQty) || 0
-          : (getPrevDayLeftover(item.productId, formDate) || 0)
-      );
-      const netPastBalance = (item.delayedWeeklyQty !== undefined && item.delayedWeeklyQty !== null)
-        ? Number(item.delayedWeeklyQty) || 0
-        : (getPrevDayNetBalance(item.productId, formDate) || 0);
+      totalPlanQty += (Number(item.dailyPlan) || 0);
 
-      const dailyPlanVal = Number(item.dailyPlan) || 0;
-      const effectivePlanBeforeToday = netPastBalance + dailyPlanVal;
-      const hasPlanOrDelay = (effectivePlanBeforeToday > 0) || (delayedVal > 0 || dailyPlanVal > 0 || modelActual > 0);
-      const remaining = hasPlanOrDelay ? Math.max(0, effectivePlanBeforeToday - modelActual) : 0;
+      const priorTotals = getPrevDayTotals(item.productId, formDate, item);
+      const rowCalc = calculateRowRemaining({
+        rowPlan: Number(item.dailyPlan) || 0,
+        priorPlan: priorTotals.totalPlanPast,
+        priorActual: priorTotals.totalActualPast,
+        todayActual: modelActual,
+        manualDelayedOverride: item.delayedWeeklyQty,
+      });
+      const remaining = rowCalc.remaining;
       totalRemainingQty += remaining;
 
-      const isRMA = prodDef.group === "RMA" || 
-                    (prodDef.group === "MLN" && (
+      const isRMA = effectiveGroup === "RMA" ||
+                    (effectiveGroup === "MLN" && prodDef && (
                       prodDef.name.toLowerCase().includes("rma") || 
                       prodDef.code.toLowerCase().includes("rma") || 
                       prodDef.id.toLowerCase().includes("rma")
@@ -3805,17 +3735,17 @@ const [isScrolled, setIsScrolled] = useState(false);
       if (isRMA) {
         totalActualQtyRMA += modelActual;
         totalEqQtyRMA += modelEq;
-        totalPlanQtyRMA += (item.dailyPlan || 0);
+        totalPlanQtyRMA += (Number(item.dailyPlan) || 0);
         totalRemainingQtyRMA += remaining;
-      } else if (prodDef.group === "MLN") {
+      } else if (effectiveGroup === "MLN") {
         totalActualQtyRO += modelActual;
         totalEqQtyRO += modelEq;
-        totalPlanQtyRO += (item.dailyPlan || 0);
+        totalPlanQtyRO += (Number(item.dailyPlan) || 0);
         totalRemainingQtyRO += remaining;
       } else {
         totalActualQtyBG += modelActual;
         totalEqQtyBG += modelEq;
-        totalPlanQtyBG += (item.dailyPlan || 0);
+        totalPlanQtyBG += (Number(item.dailyPlan) || 0);
         totalRemainingQtyBG += remaining;
       }
     });
@@ -3887,7 +3817,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       avgProductivityBG,
       totalRevenue,
     };
-  }, [formModelItems, formOfficialWorkersRO, formSeasonalWorkersRO, formOfficialWorkersRMA, formSeasonalWorkersRMA, formOfficialWorkersBG, formSeasonalWorkersBG, formSlots, formWorkersCount, formWorkersCountRO, formWorkersCountRMA, formWorkersCountBG, products, monthlyPlan, productionLogs, formDate]);
+  }, [formModelItems, formOfficialWorkersRO, formSeasonalWorkersRO, formOfficialWorkersRMA, formSeasonalWorkersRMA, formOfficialWorkersBG, formSeasonalWorkersBG, formSlots, formWorkersCount, formWorkersCountRO, formWorkersCountRMA, formWorkersCountBG, products, monthlyPlan, productionLogsAggIndex, getPrevDayTotals, formDate]);
   // --- LOGIC TÍNH TOÁN DỰA TRÊN NHẬT KÝ CA MỚI
   const processedMetrics2026 = useMemo(() => {
     // Clone số liệu 2026 từ biểu đồ đã cập nhật
@@ -4240,7 +4170,9 @@ const [isScrolled, setIsScrolled] = useState(false);
       }));
   }, [filterDivision, weeklyDclrError, chartValidWeeks]);
 
+  const isWeeklyReportActive = activeTab === "weekly-report";
   const weeklyReportData = useMemo(() => {
+    if (!isWeeklyReportActive) return { rows: [], dayTotals: [], grandTotal: {} };
     const weeks = getStandardYearWeeks(selectedYear);
     const weekObj = weeks.find(w => w.id === selectedReportWeek);
     if (!weekObj) return { rows: [], dayTotals: [], grandTotal: {} };
@@ -4289,17 +4221,18 @@ const [isScrolled, setIsScrolled] = useState(false);
           }
         }
         
-        const logs = productionLogs.filter(log => log.date === day.dateStr && (log.productId === product.id || isSameProduct(log.productId, product.id, products)));
-        let actual = logs.reduce((sum, log) => sum + (log.actualUnits || 0), 0);
-
-        const hasSavedFormDate = productionLogs.some(log => log.date === formDate);
-        if (!hasSavedFormDate && day.dateStr === formDate) {
-          const formItem = formModelItems.find(item => item.productId === product.id || isSameProduct(item.productId, product.id, products));
-          if (formItem) {
-            const formActual = (Object.values(formItem.hourlyActuals) as any[]).reduce((s, v) => s + (Number(v) || 0), 0);
-            actual += formActual;
-          }
-        }
+        const actual = calculateDateActualWithDraft({
+          targetDate: day.dateStr,
+          target: product,
+          officialLogs: productionLogsAggIndex.dedupedLogs,
+          products,
+          liveDraftDate: formDate,
+          liveDraftShift: formShift,
+          liveDraftItems: formModelItems,
+          liveDraftSlots: formSlots,
+          preferLiveDraftForCurrentShift: false,
+          aggIndex: productionLogsAggIndex,
+        });
         
         return { plan, actual };
       });
@@ -4330,15 +4263,18 @@ const [isScrolled, setIsScrolled] = useState(false);
             }
             prevWeekBasePlan += pPlan;
 
-            const pLogs = productionLogs.filter(l => l.date === pDay.dateStr && (l.productId === product.id || isSameProduct(l.productId, product.id, products)));
-            let pAct = pLogs.reduce((s, l) => s + (l.actualUnits || 0), 0);
-            const hasSaved = productionLogs.some(l => l.date === formDate);
-            if (!hasSaved && pDay.dateStr === formDate) {
-              const formItem = formModelItems.find(item => item.productId === product.id || isSameProduct(item.productId, product.id, products));
-              if (formItem) {
-                pAct += (Object.values(formItem.hourlyActuals) as any[]).reduce((s, v) => s + (Number(v) || 0), 0);
-              }
-            }
+            const pAct = calculateDateActualWithDraft({
+              targetDate: pDay.dateStr,
+              target: product,
+              officialLogs: productionLogsAggIndex.dedupedLogs,
+              products,
+              liveDraftDate: formDate,
+              liveDraftShift: formShift,
+              liveDraftItems: formModelItems,
+              liveDraftSlots: formSlots,
+              preferLiveDraftForCurrentShift: false,
+              aggIndex: productionLogsAggIndex,
+            });
             prevWeekActual += pAct;
           });
 
@@ -4420,7 +4356,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     const cumulativeActualEq = lastIndex >= 0 ? dayTotals.slice(0, lastIndex + 1).reduce((sum, d) => sum + d.actualEq, 0) : 0;
 
     return { weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq };
-  }, [selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, filterDivision, formDate, formModelItems]);
+  }, [isWeeklyReportActive, selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, productionLogsAggIndex, filterDivision, formDate, formShift, formSlots, formModelItems]);
 
   const handleExportWeeklyExcel = () => {
     const { weekObj, rows } = weeklyReportData;
@@ -4901,7 +4837,9 @@ const [isScrolled, setIsScrolled] = useState(false);
     return { total, totalUnconverted };
   }, [monthlyPlan, products, filterDivision, selectedYear, selectedMonth]);
 
+  const isMonthlyPlanActive = activeTab === "monthly-plan";
   const monthlyPlanExecution = useMemo(() => {
+    if (!isMonthlyPlanActive) return [];
     const year = selectedYear.toString();
     const month = String(selectedMonth).padStart(2, '0');
     const ym = `${year}-${month}`;
@@ -4997,11 +4935,11 @@ const [isScrolled, setIsScrolled] = useState(false);
         });
       }
 
-      // Add unsaved form values if applicable
+      // Add unsaved form values ONLY when (formDate, formShift, prodId) has no official saved log
       const prodFactor: number = Number((p as any).factor) || 1;
       let includeForm = false;
       if (executionFilterType === "MONTH") {
-        includeForm = true;
+        includeForm = formDate.startsWith(ym);
       } else if (executionFilterType === "WEEK") {
         includeForm = isDateInSelectedWeek(formDate);
       } else if (executionFilterType === "DAY") {
@@ -5009,13 +4947,31 @@ const [isScrolled, setIsScrolled] = useState(false);
         includeForm = formDate === filterDateStr;
       }
 
-      if (!hasSavedFormDate && formDate.startsWith(ym) && includeForm) {
-        const formItem = formModelItemsRef.current.find(item => item.productId === prodId || isSameProduct(item.productId, prodId, catalogPool));
-        if (formItem) {
-          const formActual: number = (Object.values(formItem.hourlyActuals) as any[]).reduce((sum: number, val: any): number => sum + (Number(val) || 0), 0);
-          const formEq: number = Math.round(formActual * prodFactor);
-          actualQty += formActual;
-          actualEqQty += formEq;
+      if (includeForm) {
+        const mergedDayActual = calculateDateActualWithDraft({
+          targetDate: formDate,
+          target: p,
+          officialLogs: productionLogsAggIndex.dedupedLogs,
+          products,
+          liveDraftDate: formDate,
+          liveDraftShift: formShift,
+          liveDraftItems: formModelItemsRef.current,
+          liveDraftSlots: formSlots,
+          preferLiveDraftForCurrentShift: false,
+          aggIndex: productionLogsAggIndex,
+        });
+        const officialOnlyDayActual = calculateDateActualWithDraft({
+          targetDate: formDate,
+          target: p,
+          officialLogs: productionLogsAggIndex.dedupedLogs,
+          products,
+          preferLiveDraftForCurrentShift: false,
+          aggIndex: productionLogsAggIndex,
+        });
+        const unsavedDelta = Math.max(0, mergedDayActual - officialOnlyDayActual);
+        if (unsavedDelta > 0) {
+          actualQty += unsavedDelta;
+          actualEqQty += Math.round(unsavedDelta * prodFactor);
         }
       }
 
@@ -5039,7 +4995,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     // Sort by group, then by product code
     return filteredItems.sort((a, b) => a.product.group.localeCompare(b.product.group) || a.product.code.localeCompare(b.product.code));
-  }, [monthlyPlan, productionLogs, products, formDate, filterDivision, executionFilterType, executionFilterDay, executionFilterWeek, selectedYear, selectedMonth]);
+  }, [isMonthlyPlanActive, monthlyPlan, productionLogs, productionLogsAggIndex, products, formDate, formShift, formSlots, formModelItems, filterDivision, executionFilterType, executionFilterDay, executionFilterWeek, selectedYear, selectedMonth]);
 
   // Thống kê tóm tắt đầu não
   const kpis = useMemo(() => {
@@ -5855,11 +5811,15 @@ const [isScrolled, setIsScrolled] = useState(false);
       const cleanHourly = canonicalizeHourlyActuals(item.hourlyActuals);
       const actualUnits = calculateModelTotalActual(cleanHourly, formSlots);
       if (actualUnits < 0) {
-        const prodDef = products.find((p) => p.id === item.productId) || products[0];
-        setFormMessage(`⚠️ Sản lượng hoàn thành cho model "${prodDef.name}" không được âm`);
+        const prodDef = resolveProductRecord(item, products);
+        setFormMessage(`⚠️ Sản lượng hoàn thành cho model "${prodDef?.name || item.productId}" không được âm`);
         return;
       }
-      const prodDef = products.find((p) => p.id === item.productId) || products[0];
+      const prodDef = resolveProductRecord(item, products);
+      if (!prodDef) {
+        setFormMessage(`⚠️ Không tìm thấy định nghĩa sản phẩm hợp lệ cho "${item.productId}". Vui lòng chọn lại model.`);
+        return;
+      }
       totalEquivalent += Math.round(actualUnits * prodDef.factor);
     }
 
@@ -5871,7 +5831,10 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     // Tạo danh sách bản ghi mới cho từng model trong ca
     const newLogs: ProductionLog[] = validModelItems.map((item, idx) => {
-      const prodDef = products.find((p) => p.id === item.productId) || products[0];
+      const prodDef = resolveProductRecord(item, products);
+      if (!prodDef) {
+        throw new Error(`Không tìm thấy định nghĩa sản phẩm hợp lệ cho "${item.productId}".`);
+      }
       const cleanHourly = canonicalizeHourlyActuals(item.hourlyActuals);
       const actualUnits = calculateModelTotalActual(cleanHourly, formSlots);
       const equivalentProducts = Math.round(actualUnits * prodDef.factor);
@@ -5966,7 +5929,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         return true;
       });
       const combined = [...newLogs, ...filtered];
-      const { deduplicated } = storage.deduplicateProductionLogs(combined);
+      const { deduplicated } = storage.deduplicateProductionLogs(combined, products);
       updatedLogs = deduplicated;
       return updatedLogs;
     });
@@ -6015,7 +5978,7 @@ const [isScrolled, setIsScrolled] = useState(false);
   };
 
   const handleDeduplicateLogs = async () => {
-    const { deduplicated, duplicateIds } = storage.deduplicateProductionLogs(productionLogs);
+    const { deduplicated, duplicateIds } = storage.deduplicateProductionLogs(productionLogs, products);
     if (duplicateIds.length === 0) {
       setFormMessage("✨ Dữ liệu nhật ký ca hiện tại hoàn toàn chuẩn xác!");
       setTimeout(() => setFormMessage(""), 4000);
@@ -6325,7 +6288,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // 1 BẢNG NHẬT KÝ CA KHÔNG ĐƯỢC CÓ 2 MODEL SẢN XUẤT TRÙNG NHAU:
       const dedupedAvailable = deduplicateProductDefinitions(availableProducts);
       const unselectedProd = dedupedAvailable.find(p => 
-        !formModelItems.some(it => isSameProduct(it.productId, p.id, products))
+        !formModelItems.some(it => isSameScopedProduct(it, { productId: p.id, productCode: p.code, productName: p.name, productGroup: p.group }, products))
       );
 
       if (!unselectedProd) {
@@ -6334,14 +6297,15 @@ const [isScrolled, setIsScrolled] = useState(false);
       }
       chosenProdId = unselectedProd.id;
     } else {
-      const targetModelKey = getCanonicalProductKey(chosenProdId, products);
-      const isAlreadyAdded = formModelItems.some(it => 
-        isSameProduct(it.productId, chosenProdId, products) || 
-        (targetModelKey && getCanonicalProductKey(it.productId, products) === targetModelKey)
+      const targetProd = resolveProductRecord(chosenProdId, products);
+      const targetEntity = targetProd
+        ? { productId: targetProd.id, productCode: targetProd.code, productName: targetProd.name, productGroup: targetProd.group }
+        : { productId: chosenProdId };
+      const isAlreadyAdded = formModelItems.some(it =>
+        isSameScopedProduct(it, targetEntity, products)
       );
       if (isAlreadyAdded) {
-        const prod = products.find(p => p.id === chosenProdId || isSameProduct(p.id, chosenProdId, products));
-        const name = prod ? (getProductModelCode(prod.name, prod.code) || prod.code || prod.name) : chosenProdId;
+        const name = targetProd ? (getProductModelCode(targetProd.name, targetProd.code) || targetProd.code || targetProd.name) : chosenProdId;
         showToastError(`Model [${name}] đã có trong bảng! 1 bảng nhật ký ca không được có 2 model trùng nhau.`);
         return;
       }
@@ -6353,7 +6317,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     let planVal = (monthlyPlan[ym]?.[chosenProdId]?.[dayNum]) || 0;
     if (!planVal && monthlyPlan[ym]) {
       for (const [pId, pDays] of Object.entries(monthlyPlan[ym])) {
-        if (isSameProduct(pId, chosenProdId, products)) {
+        if (isSameScopedProduct(pId, chosenProdId, products)) {
           planVal = (pDays as any)?.[dayNum] || 0;
           if (planVal) break;
         }
@@ -6367,7 +6331,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         id: newItemId,
         productId: chosenProdId,
         dailyPlan: planVal,
-        delayedWeeklyQty: planVal > 0 ? undefined : 0,
+        delayedWeeklyQty: undefined,
         hourlyActuals: initialHrs,
       },
     ], products);
@@ -6412,7 +6376,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     const updatedItems = formModelItems.filter(item => {
       if (item.id === id || item.productId === id) return false;
-      if (itemToRemove && isSameProduct(item.productId, itemToRemove.productId, products)) return false;
+      if (itemToRemove && isSameScopedProduct(item, itemToRemove, products)) return false;
       return true;
     });
 
@@ -6447,13 +6411,13 @@ const [isScrolled, setIsScrolled] = useState(false);
     // 3. Xóa các bản ghi đã lưu của model này trong productionLogs để không bị tải lại
     if (itemToRemove) {
       setProductionLogs(prev => {
-        const matchingLogs = prev.filter(l => l.date === formDate && (l.shift || '').trim() === (formShift || '').trim() && isSameProduct(l.productId, itemToRemove.productId, products));
+        const matchingLogs = prev.filter(l => l.date === formDate && (l.shift || '').trim() === (formShift || '').trim() && isSameScopedProduct(l, itemToRemove, products));
         if (matchingLogs.length > 0) {
           matchingLogs.forEach(l => {
             storage.deleteProductionLog(l.id).catch(e => console.warn('Lỗi xóa log:', e));
           });
         }
-        return prev.filter(l => !(l.date === formDate && (l.shift || '').trim() === (formShift || '').trim() && isSameProduct(l.productId, itemToRemove.productId, products)));
+        return prev.filter(l => !(l.date === formDate && (l.shift || '').trim() === (formShift || '').trim() && isSameScopedProduct(l, itemToRemove, products)));
       });
 
       storage.deleteProductionLogsForModel(formDate, formShift, itemToRemove.productId, prodDef?.code);
@@ -6469,7 +6433,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     if (updates.productId && updates.productId !== itemToUpdate.productId) {
       // 1 BẢNG NHẬT KÝ CA KHÔNG ĐƯỢC CÓ 2 MODEL SẢN XUẤT TRÙNG NHAU:
       const isDuplicate = formModelItems.some(
-        it => it.id !== id && isSameProduct(it.productId, updates.productId!, products)
+        it => it.id !== id && isSameScopedProduct(it, { ...itemToUpdate, productId: updates.productId! }, products)
       );
       if (isDuplicate) {
         const prod = products.find(p => p.id === updates.productId);
@@ -6498,7 +6462,7 @@ const [isScrolled, setIsScrolled] = useState(false);
           const dayNum = parseInt(day, 10);
           const newPlan = (monthlyPlanRef.current[ym]?.[updates.productId]?.[dayNum]) || 0;
           newUpdates.dailyPlan = newPlan;
-          newUpdates.delayedWeeklyQty = newPlan > 0 ? undefined : 0;
+          newUpdates.delayedWeeklyQty = undefined;
         }
         return { ...item, ...newUpdates };
       });
@@ -8356,7 +8320,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       let changed = false;
       const next = prev.map(item => {
         const planVal = (monthlyPlan[ym]?.[item.productId]?.[dayNum]) || 0;
-        if (item.dailyPlan !== planVal && planVal > 0) {
+        // Chỉ tự điền khi dòng chưa có KH riêng (không ghi đè SL kế hoạch đã nhập trên dòng báo cáo)
+        if ((!item.dailyPlan || item.dailyPlan <= 0) && planVal > 0) {
           changed = true;
           return { ...item, dailyPlan: planVal };
         }
