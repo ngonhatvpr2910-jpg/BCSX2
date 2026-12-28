@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { motion } from 'motion/react';
-import { normalizeShiftKey, getScopedProductKey } from './remainingCalc';
+import { normalizeShiftKey, getScopedProductKey, resolveProductRecord } from './remainingCalc';
 import PptxGenJS from 'pptxgenjs';
 import {
   Calendar,
@@ -34,7 +34,6 @@ import {
 } from './types';
 import {
   FormModelItem,
-  getCanonicalProductKey,
   getProductModelCode,
   getStandardYearWeeks,
   isCorruptedLogProduct,
@@ -592,25 +591,38 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         }
       >();
 
-      const catalogPool = [...products, ...SUNHOUSE_PRODUCTS];
-      const prodById = new Map<string, ProductDefinition>();
-      const prodByKey = new Map<string, ProductDefinition>();
-      const catalogById = new Map<string, ProductDefinition>();
-      const catalogByKey = new Map<string, ProductDefinition>();
-      for (const p of products) {
-        if (p.id && !prodById.has(p.id)) prodById.set(p.id, p);
-        const k = getCanonicalProductKey(p, catalogPool);
-        if (k && !prodByKey.has(k)) prodByKey.set(k, p);
-      }
-      for (const p of SUNHOUSE_PRODUCTS) {
-        if (p.id && !catalogById.has(p.id)) catalogById.set(p.id, p);
-        const k = getCanonicalProductKey(p, catalogPool);
-        if (k && !catalogByKey.has(k)) catalogByKey.set(k, p);
-      }
-      const lookupInProducts = (val: string) =>
-        prodById.get(val) || prodByKey.get(getCanonicalProductKey(val, catalogPool));
-      const lookupInCatalog = (val: string) =>
-        catalogById.get(val) || catalogByKey.get(getCanonicalProductKey(val, catalogPool));
+      const lookupInProducts = (
+        val: string,
+        hintName?: string,
+        hintGroup?: ProductGroup
+      ): ProductDefinition | undefined => {
+        if (!val && !hintName) return undefined;
+        const baseId = val ? val.split('::SCOPE:')[0] : '';
+        return (
+          resolveProductRecord(
+            hintName || hintGroup
+              ? { productId: baseId, productName: hintName, productGroup: hintGroup }
+              : baseId,
+            products
+          ) ?? undefined
+        );
+      };
+      const lookupInCatalog = (
+        val: string,
+        hintName?: string,
+        hintGroup?: ProductGroup
+      ): ProductDefinition | undefined => {
+        if (!val && !hintName) return undefined;
+        const baseId = val ? val.split('::SCOPE:')[0] : '';
+        return (
+          resolveProductRecord(
+            hintName || hintGroup
+              ? { productId: baseId, productName: hintName, productGroup: hintGroup }
+              : baseId,
+            SUNHOUSE_PRODUCTS
+          ) ?? undefined
+        );
+      };
 
       const logFallbackNameByProdId = new Map<string, string>();
       productionLogs.forEach((l) => {
@@ -636,15 +648,16 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         if (cached) return cached;
 
         const effectiveFallbackName = fallbackName || logFallbackNameByProdId.get(rawProdId);
-        const directMatch = lookupInProducts(rawProdId);
+        const directMatch = lookupInProducts(rawProdId, effectiveFallbackName, fallbackGroup);
         const catalogMatch =
           directMatch ||
-          lookupInCatalog(rawProdId) ||
+          lookupInCatalog(rawProdId, effectiveFallbackName, fallbackGroup) ||
           (effectiveFallbackName
-            ? lookupInProducts(effectiveFallbackName) || lookupInCatalog(effectiveFallbackName)
+            ? lookupInProducts('', effectiveFallbackName, fallbackGroup) ||
+              lookupInCatalog('', effectiveFallbackName, fallbackGroup)
             : undefined);
         const canonicalInProducts = catalogMatch
-          ? lookupInProducts(catalogMatch.id) || catalogMatch
+          ? lookupInProducts(catalogMatch.id, catalogMatch.name, catalogMatch.group) || catalogMatch
           : undefined;
         const grp = canonicalInProducts ? getGroupForProd(canonicalInProducts) : fallbackGroup || 'RO';
         const key = canonicalInProducts ? canonicalInProducts.id : rawProdId;
@@ -998,16 +1011,14 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
     const matchesDivGroup = (grp: 'RO' | 'BG' | 'RMA') => activeGroups.includes(grp);
 
     // 1. Sum monthlyPlan for the selected month & division
-    const monthCatalogPool = [...products, ...SUNHOUSE_PRODUCTS];
-    const mById = new Map<string, ProductDefinition>();
-    const mByKey = new Map<string, ProductDefinition>();
-    for (const p of monthCatalogPool) {
-      if (p.id && !mById.has(p.id)) mById.set(p.id, p);
-      const k = getCanonicalProductKey(p, monthCatalogPool);
-      if (k && !mByKey.has(k)) mByKey.set(k, p);
-    }
-    const resolveMonthProd = (id: string) =>
-      mById.get(id) || mByKey.get(getCanonicalProductKey(id, monthCatalogPool));
+    const resolveMonthProd = (id: string): ProductDefinition | undefined => {
+      const baseId = id ? id.split('::SCOPE:')[0] : '';
+      return (
+        resolveProductRecord(baseId, products) ||
+        resolveProductRecord(baseId, SUNHOUSE_PRODUCTS) ||
+        undefined
+      );
+    };
 
     let totalPlanFromMonthly = 0;
     const mPlan = monthlyPlan[ymKey] || {};

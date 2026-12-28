@@ -1,5 +1,5 @@
-import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, getCanonicalProductKey, isMockupProductInfo, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
-import { calculateRowRemaining, getDraftItemActualUnits, resolveProductRecord } from "./remainingCalc";
+import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, isMockupProductInfo, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
+import { calculateRowRemaining, getDraftItemActualUnits, getProductIdentityKey, resolveProductRecord } from "./remainingCalc";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -774,7 +774,7 @@ export const LoggingTab = ({
   const chosenProductCanonicalKeys = useMemo(() => {
     const s = new Set<string>();
     (chosenProductIdsKey ? chosenProductIdsKey.split("|") : []).forEach((pid) => {
-      const k = getCanonicalProductKey(pid, products);
+      const k = getProductIdentityKey(pid, products);
       if (k) s.add(k);
     });
     return s;
@@ -928,7 +928,7 @@ export const LoggingTab = ({
       const planVal = (monthlyPlan[ym]?.[p.id]?.[dayNum]) || 0;
       const leftover = (getPrevDayLeftover ? getPrevDayLeftover(p.id, formDate) : 0) || 0;
       if (planVal <= 0 && leftover <= 0) return false;
-      const pKey = getCanonicalProductKey(p.id, products);
+      const pKey = getProductIdentityKey(p, products);
       return !chosenProductCanonicalKeys.has(pKey);
     });
   }, [formDate, monthlyPlan, products, filterDivision, chosenProductCanonicalKeys, getPrevDayLeftover]);
@@ -2332,7 +2332,7 @@ export const LoggingTab = ({
                         ) : (
                           filteredModalProducts.map((prod: any) => {
                             const modelCode = getProductModelCode(prod.name, prod.code);
-                            const prodCanonKey = getCanonicalProductKey(prod.id, products);
+                            const prodCanonKey = getProductIdentityKey(prod, products);
                             const isAlreadyInTable = chosenProductCanonicalKeys.has(prodCanonKey);
 
                             return (

@@ -270,23 +270,28 @@ export function resolveProductRecord(
       .map((s) => String(s || '').trim().toUpperCase())
       .filter(Boolean);
 
+    if (entityIsRma) {
+      const rmaStripped = candidateTokens
+        .map((t) => (t.startsWith('RMA') && t.length > 3 ? t.slice(3) : ''))
+        .filter(Boolean);
+      for (const stripped of rmaStripped) {
+        if (!candidateTokens.includes(stripped)) candidateTokens.push(stripped);
+      }
+    }
+
     for (const token of candidateTokens) {
       const rawMatches = cache.byToken.get(token);
       if (!rawMatches || rawMatches.length === 0) continue;
-      // Tuyệt đối không ghép thành phẩm (hoặc mã model chung) vào sản phẩm mô hình 0.90, và ngược lại
+      // Tuyệt đối không ghép thành phẩm (hoặc mã model chung) vào sản phẩm mô hình 0.90,
+      // và không ghép nhầm nhóm RMA với thành phẩm thường (MLN/BG)
       const kindMatches = rawMatches.filter(
-        (p) => isMockupProduct(p.name, p.code) === entityIsMockup
+        (p) =>
+          isMockupProduct(p.name, p.code) === entityIsMockup &&
+          isRmaProductInfo(p.group, p.name, p.code, p.id) === entityIsRma
       );
       if (kindMatches.length === 0) continue;
 
-      if (kindMatches.length === 1) {
-        matched = kindMatches[0];
-        break;
-      }
-      const groupPreferred = kindMatches.find(
-        (p) => isRmaProductInfo(p.group, p.name, p.code, p.id) === entityIsRma
-      );
-      matched = groupPreferred || kindMatches[0];
+      matched = kindMatches[0];
       break;
     }
   }
@@ -327,15 +332,24 @@ export function getProductIdentityKey(
   const rawId = typeof entity === 'string' ? entity : (entity.productId || entity.id || '');
   const rawCode = typeof entity === 'string' ? '' : (entity.productCode || entity.code || '');
   const rawName = typeof entity === 'string' ? '' : (entity.productName || '');
+  const rawGroup = typeof entity === 'string' ? '' : (entity.productGroup || entity.group || '');
 
   let key = '';
   const matched = hasProducts ? resolveProductRecord(entity, products) : null;
   if (matched) {
     const modelCode = getProductModelCode(matched.name, matched.code).toUpperCase() || cleanModelCode(matched.code || '').toUpperCase() || String(matched.id).trim().toUpperCase();
-    const kind = isMockupProduct(matched.name, matched.code) ? 'MOCKUP' : 'PROD';
+    const kind = isMockupProduct(matched.name, matched.code)
+      ? 'MOCKUP'
+      : isRmaProductInfo(matched.group, matched.name, matched.code, matched.id)
+        ? 'RMA'
+        : 'PROD';
     key = `${kind}:${modelCode}`;
   } else {
-    const kind = isMockupProduct(rawName, rawCode || rawId) ? 'MOCKUP' : 'PROD';
+    const kind = isMockupProduct(rawName, rawCode || rawId)
+      ? 'MOCKUP'
+      : isRmaProductInfo(rawGroup, rawName, rawCode, rawId)
+        ? 'RMA'
+        : 'PROD';
     const extracted =
       getProductModelCode(rawName || rawCode || rawId, rawCode) ||
       cleanModelCode(rawCode || rawId) ||
@@ -382,6 +396,141 @@ export function isSameScopedProduct(
   const scopeA = typeof a === 'string' ? '' : normalizeScopeKey(a);
   const scopeB = typeof b === 'string' ? '' : normalizeScopeKey(b);
   return scopeA === scopeB;
+}
+
+function readPlanDayEntry(
+  planRecord: Record<number | string, number> | undefined | null,
+  dayNum: number
+): { found: boolean; value: number } {
+  if (!planRecord || typeof planRecord !== 'object') {
+    return { found: false, value: 0 };
+  }
+  const hasNum = Object.prototype.hasOwnProperty.call(planRecord, dayNum);
+  const hasStr = Object.prototype.hasOwnProperty.call(planRecord, String(dayNum));
+  if (!hasNum && !hasStr) {
+    return { found: false, value: 0 };
+  }
+  const raw = hasNum ? (planRecord as Record<number, number>)[dayNum] : (planRecord as Record<string, number>)[String(dayNum)];
+  if (raw === undefined || raw === null) {
+    return { found: false, value: 0 };
+  }
+  const num = Number(raw);
+  return { found: true, value: Number.isFinite(num) ? num : 0 };
+}
+
+/**
+ * Lấy giá trị kế hoạch của 1 sản phẩm/phạm vi cho 1 ngày cụ thể trong tháng.
+ * Quy tắc ưu tiên:
+ * 1. Exact ID key (hoặc `${id}::SCOPE:${scope}` nếu có LSX/lô): nếu ngày đó tồn tại trên exact key
+ *    thì trả về ngay giá trị đó — KHÔNG fallback sang alias ngay cả khi giá trị là explicit 0.
+ * 2. Scoped alias match: chỉ khớp các key cùng đúng identity (`MOCKUP` / `RMA` / `PROD`) và cùng scope.
+ *    Nếu có nhiều alias cùng scope cho cùng ngày, lấy Math.max (không cộng trùng).
+ * 3. Không có match => trả về 0.
+ */
+export function getScopedPlanValueForDay(params: {
+  monthPlan: Record<string, Record<number, number>> | undefined | null;
+  target: string | ScopedEntity;
+  dayNum: number;
+  products: ProductDefinition[];
+}): number {
+  const { monthPlan, target, dayNum, products } = params;
+  if (!monthPlan || !target || !Number.isFinite(dayNum)) return 0;
+
+  const rawId = typeof target === 'string' ? target.trim() : String(target.productId || target.id || '').trim();
+  const targetScope = typeof target === 'string' ? '' : normalizeScopeKey(target);
+  const exactKey = targetScope ? (rawId ? `${rawId}::SCOPE:${targetScope}` : '') : rawId;
+
+  if (exactKey && Object.prototype.hasOwnProperty.call(monthPlan, exactKey)) {
+    const exactEntry = readPlanDayEntry(monthPlan[exactKey], dayNum);
+    if (exactEntry.found) {
+      return exactEntry.value;
+    }
+  }
+
+  const targetIdentity = getProductIdentityKey(target, products);
+  if (!targetIdentity) return 0;
+
+  let hasAliasValue = false;
+  let maxAliasValue = 0;
+
+  const keys = Object.keys(monthPlan);
+  for (let i = 0; i < keys.length; i++) {
+    const planKey = keys[i];
+    if (planKey === exactKey) continue;
+
+    const scopeMarkerIdx = planKey.indexOf('::SCOPE:');
+    const keyBaseId = scopeMarkerIdx >= 0 ? planKey.slice(0, scopeMarkerIdx) : planKey;
+    const keyScope =
+      scopeMarkerIdx >= 0
+        ? planKey.slice(scopeMarkerIdx + '::SCOPE:'.length).trim().toUpperCase().replace(/\s+/g, '')
+        : '';
+
+    if (keyScope !== targetScope) continue;
+    if (getProductIdentityKey(keyBaseId, products) !== targetIdentity) continue;
+
+    const aliasEntry = readPlanDayEntry(monthPlan[planKey], dayNum);
+    if (!aliasEntry.found) continue;
+
+    if (!hasAliasValue) {
+      hasAliasValue = true;
+      maxAliasValue = aliasEntry.value;
+    } else if (aliasEntry.value > maxAliasValue) {
+      maxAliasValue = aliasEntry.value;
+    }
+  }
+
+  return hasAliasValue ? maxAliasValue : 0;
+}
+
+/**
+ * Tổng hợp KHSX cả tháng cho 1 sản phẩm/phạm vi theo từng ngày (dùng getScopedPlanValueForDay),
+ * tránh lặp chéo MOCKUP/PROD/RMA, giữ explicit 0 trên exact ID, và không cộng trùng alias cùng scope.
+ */
+export function getScopedPlanTotalForMonth(params: {
+  monthPlan: Record<string, Record<number, number>> | undefined | null;
+  target: string | ScopedEntity;
+  products: ProductDefinition[];
+}): number {
+  const { monthPlan, target, products } = params;
+  if (!monthPlan || !target) return 0;
+
+  const rawId = typeof target === 'string' ? target.trim() : String(target.productId || target.id || '').trim();
+  const targetScope = typeof target === 'string' ? '' : normalizeScopeKey(target);
+  const targetIdentity = getProductIdentityKey(target, products);
+  const exactKey = targetScope ? (rawId ? `${rawId}::SCOPE:${targetScope}` : '') : rawId;
+
+  const daySet = new Set<number>();
+  const keys = Object.keys(monthPlan);
+  for (let i = 0; i < keys.length; i++) {
+    const planKey = keys[i];
+    const isExact = Boolean(exactKey && planKey === exactKey);
+    if (!isExact) {
+      if (!targetIdentity) continue;
+      const scopeMarkerIdx = planKey.indexOf('::SCOPE:');
+      const keyBaseId = scopeMarkerIdx >= 0 ? planKey.slice(0, scopeMarkerIdx) : planKey;
+      const keyScope =
+        scopeMarkerIdx >= 0
+          ? planKey.slice(scopeMarkerIdx + '::SCOPE:'.length).trim().toUpperCase().replace(/\s+/g, '')
+          : '';
+      if (keyScope !== targetScope) continue;
+      if (getProductIdentityKey(keyBaseId, products) !== targetIdentity) continue;
+    }
+    const rec = monthPlan[planKey];
+    if (!rec || typeof rec !== 'object') continue;
+    const recKeys = Object.keys(rec);
+    for (let j = 0; j < recKeys.length; j++) {
+      const d = Number(recKeys[j]);
+      if (Number.isFinite(d) && d >= 1 && d <= 31) {
+        daySet.add(d);
+      }
+    }
+  }
+
+  let total = 0;
+  daySet.forEach((d) => {
+    total += getScopedPlanValueForDay({ monthPlan, target, dayNum: d, products });
+  });
+  return total;
 }
 
 /**
@@ -681,35 +830,18 @@ export function calculatePreviousDaysTotals(params: {
   const targetScope = typeof target === 'string' ? '' : normalizeScopeKey(target);
   const rawProductId = typeof target === 'string' ? target : (target.productId || '');
 
-  // Tìm tất cả plan key khớp CHÍNH XÁC sản phẩm (không ghép nhầm mô hình với thành phẩm)
-  const matchingPlanKeys: string[] = [];
-  if (targetScope) {
-    // Dòng thuộc LSX/lô cụ thể: chỉ đối chiếu plan key mang đúng scope này (nếu có trong monthlyPlan)
-    const exactScopedPlanKey = `${rawProductId}::SCOPE:${targetScope}`;
-    if (currentMonthPlan[exactScopedPlanKey]) {
-      matchingPlanKeys.push(exactScopedPlanKey);
-    }
-  } else {
-    Object.keys(currentMonthPlan).forEach((k) => {
-      if (k.includes('::SCOPE:')) return;
-      if (k === rawProductId || getProductIdentityKey(k, products) === targetIdentityKey) {
-        matchingPlanKeys.push(k);
-      }
-    });
-  }
-
   let totalPlanPast = 0;
   let totalActualPast = 0;
 
   for (let d = 1; d < currentDayNum; d++) {
     const dayStr = `${year}-${month}-${String(d).padStart(2, '0')}`;
 
-    let dayPlan = 0;
-    if (matchingPlanKeys.length > 0) {
-      for (const k of matchingPlanKeys) {
-        dayPlan = Math.max(dayPlan, Number(currentMonthPlan[k]?.[d]) || 0);
-      }
-    }
+    const dayPlan = getScopedPlanValueForDay({
+      monthPlan: currentMonthPlan,
+      target,
+      dayNum: d,
+      products,
+    });
     totalPlanPast += dayPlan;
 
     let dayActual = 0;

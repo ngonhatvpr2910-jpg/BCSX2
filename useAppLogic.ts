@@ -13,6 +13,8 @@ import {
   calculatePreviousDaysTotals,
   calculateRowRemaining,
   getDraftItemActualUnits,
+  getScopedPlanTotalForMonth,
+  getScopedPlanValueForDay,
   getScopedProductKey,
   isSameScopedProduct,
   resolveProductRecord,
@@ -4211,15 +4213,12 @@ const [isScrolled, setIsScrolled] = useState(false);
     const rows = filteredProducts.map(product => {
       const dayData = weekObj.days.map(day => {
         const yearMonth = `${day.dateStr.split('-')[0]}-${day.dateStr.split('-')[1]}`;
-        let plan = monthlyPlan[yearMonth]?.[product.id]?.[day.dayNum] || 0;
-        if (!plan && monthlyPlan[yearMonth]) {
-          for (const [pId, pDays] of Object.entries(monthlyPlan[yearMonth])) {
-            if (isSameProduct(pId, product.id, products)) {
-              plan = (pDays as any)?.[day.dayNum] || 0;
-              if (plan) break;
-            }
-          }
-        }
+        const plan = getScopedPlanValueForDay({
+          monthPlan: monthlyPlan[yearMonth],
+          target: product,
+          dayNum: day.dayNum,
+          products,
+        });
         
         const actual = calculateDateActualWithDraft({
           targetDate: day.dateStr,
@@ -4252,15 +4251,12 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           prevWeek.days.forEach(pDay => {
             const ym = `${pDay.dateStr.split('-')[0]}-${pDay.dateStr.split('-')[1]}`;
-            let pPlan = monthlyPlan[ym]?.[product.id]?.[pDay.dayNum] || 0;
-            if (!pPlan && monthlyPlan[ym]) {
-              for (const [pId, pDays] of Object.entries(monthlyPlan[ym])) {
-                if (isSameProduct(pId, product.id, products)) {
-                  pPlan = (pDays as any)?.[pDay.dayNum] || 0;
-                  if (pPlan) break;
-                }
-              }
-            }
+            const pPlan = getScopedPlanValueForDay({
+              monthPlan: monthlyPlan[ym],
+              target: product,
+              dayNum: pDay.dayNum,
+              products,
+            });
             prevWeekBasePlan += pPlan;
 
             const pAct = calculateDateActualWithDraft({
@@ -4823,15 +4819,13 @@ const [isScrolled, setIsScrolled] = useState(false);
       }
       
       const factor = p.factor || 1;
-      Object.entries(currentMonthPlan).forEach(([planProdId, productDays]) => {
-        if (planProdId !== p.id && !isSameProduct(planProdId, p.id, catalogPool)) return;
-        if (!productDays) return;
-        Object.values(productDays).forEach(planValue => {
-          const val = Number(planValue) || 0;
-          totalUnconverted += val;
-          total += val * factor;
-        });
+      const monthUnits = getScopedPlanTotalForMonth({
+        monthPlan: currentMonthPlan,
+        target: p,
+        products: catalogPool,
       });
+      totalUnconverted += monthUnits;
+      total += monthUnits * factor;
     });
 
     return { total, totalUnconverted };
@@ -4854,14 +4848,22 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     // Resolve all relevant product IDs into canonical IDs in products
     const canonicalProductIdsSet = new Set<string>();
-    const addResolvedId = (rawId: string) => {
-      const matched = products.find(prod => prod.id === rawId || isSameProduct(prod.id, rawId, catalogPool));
+    const addResolvedId = (rawEntity: string | { productId?: string; productCode?: string; productName?: string; productGroup?: string }) => {
+      const normalizedEntity = typeof rawEntity === 'string'
+        ? rawEntity.split('::SCOPE:')[0]
+        : rawEntity;
+      const matched =
+        resolveProductRecord(normalizedEntity, products) ||
+        (() => {
+          const fromPool = resolveProductRecord(normalizedEntity, catalogPool);
+          return fromPool ? resolveProductRecord(fromPool, products) : null;
+        })();
       if (matched) canonicalProductIdsSet.add(matched.id);
     };
     Object.keys(currentMonthPlan).forEach(addResolvedId);
-    monthLogs.forEach(log => addResolvedId(log.productId));
+    monthLogs.forEach(log => addResolvedId(log));
     if (!hasSavedFormDate && formDate.startsWith(ym)) {
-      formModelItems.forEach(item => addResolvedId(item.productId));
+      formModelItems.forEach(item => addResolvedId(item));
     }
 
     const existingProductIds = Array.from(canonicalProductIdsSet);
@@ -4875,15 +4877,13 @@ const [isScrolled, setIsScrolled] = useState(false);
     const items = existingProductIds.map(prodId => {
       const p = products.find(prod => prod.id === prodId)!;
 
-      // Sum of plan based on filter type (matching canonical aliases)
+      // Sum of plan based on filter type (strict scoped matching, no cross-group alias leak)
       let planQty = 0;
       if (executionFilterType === "MONTH") {
-        Object.entries(currentMonthPlan).forEach(([k, rec]) => {
-          if (k === prodId || isSameProduct(k, prodId, catalogPool)) {
-            Object.values(rec || {}).forEach(val => {
-              planQty += Number(val) || 0;
-            });
-          }
+        planQty = getScopedPlanTotalForMonth({
+          monthPlan: currentMonthPlan,
+          target: p,
+          products: catalogPool,
         });
       } else if (executionFilterType === "WEEK") {
         if (selectedWeekObj) {
@@ -4891,19 +4891,20 @@ const [isScrolled, setIsScrolled] = useState(false);
             const [yStr, mStr, dStr] = dInfo.dateStr.split("-");
             const ymKey = `${yStr}-${mStr}`;
             const dayVal = Number(dStr);
-            Object.entries(monthlyPlan[ymKey] || {}).forEach(([k, rec]) => {
-              if ((k === prodId || isSameProduct(k, prodId, catalogPool)) && rec?.[dayVal]) {
-                planQty += Number(rec[dayVal]) || 0;
-              }
+            planQty += getScopedPlanValueForDay({
+              monthPlan: monthlyPlan[ymKey],
+              target: p,
+              dayNum: dayVal,
+              products: catalogPool,
             });
           });
         }
       } else if (executionFilterType === "DAY") {
-        const dayNum = executionFilterDay;
-        Object.entries(currentMonthPlan).forEach(([k, rec]) => {
-          if ((k === prodId || isSameProduct(k, prodId, catalogPool)) && rec) {
-            planQty += Number(rec[dayNum]) || 0;
-          }
+        planQty = getScopedPlanValueForDay({
+          monthPlan: currentMonthPlan,
+          target: p,
+          dayNum: executionFilterDay,
+          products: catalogPool,
         });
       }
 
@@ -4913,14 +4914,14 @@ const [isScrolled, setIsScrolled] = useState(false);
 
       if (executionFilterType === "MONTH") {
         monthLogs.forEach(log => {
-          if (log.productId === prodId || isSameProduct(log.productId, prodId, catalogPool)) {
+          if (isSameScopedProduct(log, p, catalogPool)) {
             actualQty += log.actualUnits || 0;
             actualEqQty += log.equivalentProducts || 0;
           }
         });
       } else if (executionFilterType === "WEEK") {
         productionLogs.forEach(log => {
-          if ((log.productId === prodId || isSameProduct(log.productId, prodId, catalogPool)) && isDateInSelectedWeek(log.date)) {
+          if (isDateInSelectedWeek(log.date) && isSameScopedProduct(log, p, catalogPool)) {
             actualQty += log.actualUnits || 0;
             actualEqQty += log.equivalentProducts || 0;
           }
@@ -4928,7 +4929,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       } else if (executionFilterType === "DAY") {
         const filterDateStr = `${year}-${month}-${String(executionFilterDay).padStart(2, '0')}`;
         productionLogs.forEach(log => {
-          if ((log.productId === prodId || isSameProduct(log.productId, prodId, catalogPool)) && log.date === filterDateStr) {
+          if (log.date === filterDateStr && isSameScopedProduct(log, p, catalogPool)) {
             actualQty += log.actualUnits || 0;
             actualEqQty += log.equivalentProducts || 0;
           }
@@ -5119,15 +5120,15 @@ const [isScrolled, setIsScrolled] = useState(false);
       avgLaborProductivity = Number(((sumEq / sumDays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(1));
     }
 
-    // Revenue Calculation
-    const revCatalogPool = [...products, ...SUNHOUSE_PRODUCTS];
+    // Revenue Calculation (strict scoped lookup, live products priority)
     const plannedRevenue = Object.entries(monthlyPlan).reduce((acc: number, [ym, productsInMonth]) => {
       // Only count for current month
       const [fYear, fMonth] = formDate.split("-");
       if (ym !== `${fYear}-${fMonth}`) return acc;
 
       return acc + Object.entries(productsInMonth).reduce((acc2: number, [prodId, days]) => {
-        const prod = products.find(p => p.id === prodId || isSameProduct(p.id, prodId, revCatalogPool));
+        const basePlanId = prodId.split('::SCOPE:')[0];
+        const prod = resolveProductRecord(basePlanId, products);
         if (!prod || prod.price === undefined) return acc2;
         
         // Exclude RMA when ALL
@@ -5144,7 +5145,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     }, 0);
 
     const actualRevenue = filteredLogs.reduce((acc, log) => {
-        const prod = products.find(p => p.id === log.productId || isSameProduct(p.id, log.productId, revCatalogPool));
+        const prod = resolveProductRecord(log, products);
         if (!prod || prod.price === undefined) return acc;
         
         // Exclude RMA when ALL
@@ -5160,7 +5161,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     let finalActualRevenue = actualRevenue;
     if (!hasSavedFormDate) {
       formModelItems.forEach(item => {
-        const prod = products.find(p => p.id === item.productId || isSameProduct(p.id, item.productId, revCatalogPool));
+        const prod = resolveProductRecord(item, products);
         if (!prod || prod.price === undefined) return;
         
         // Exclude RMA when ALL
@@ -8341,7 +8342,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       slots.forEach(s => { initialHrs[s] = 0; });
 
       plannedProds.forEach(p => {
-        const alreadyInTable = next.some(it => isSameProduct(it.productId, p.id, products));
+        const alreadyInTable = next.some(it => isSameScopedProduct(it, p, products));
         if (!alreadyInTable) {
           changed = true;
           const pVal = (monthlyPlan[ym]?.[p.id]?.[dayNum]) || 0;
@@ -8423,7 +8424,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     // Bổ sung các model còn thiếu
     const newItemsToAdd: FormModelItem[] = [];
     plannedProducts.forEach(p => {
-      const exists = updatedCurrent.some(it => isSameProduct(it.productId, p.id, products));
+      const exists = updatedCurrent.some(it => isSameScopedProduct(it, p, products));
       if (!exists) {
         const planVal = (monthlyPlan[ym]?.[p.id]?.[dayNum]) || 0;
         newItemsToAdd.push({
