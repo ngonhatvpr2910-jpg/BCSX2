@@ -695,7 +695,7 @@ export async function deleteProductsByIds(ids: string[]): Promise<void> {
   }
 }
 
-export async function getProducts(): Promise<ProductDefinition[]> {
+export async function getProducts(requireCloud = false): Promise<ProductDefinition[]> {
   const defaultProducts = SUNHOUSE_PRODUCTS.map((p) => ({
     ...p,
     price: p.price === null || Number.isNaN(Number(p.price)) ? (p.group === 'MLN' ? 4500000 : 1800000) : Number(p.price),
@@ -726,15 +726,15 @@ export async function getProducts(): Promise<ProductDefinition[]> {
           description: row.description || '',
           price: row.price !== null ? Number(row.price) : undefined,
         }));
-        const corruptedIds = mapped.filter(isCorruptedLogProduct).map((p) => p.id).filter(Boolean);
         const deduped = deduplicateProductDefinitions(mapped);
-        setLocal(STORAGE_KEYS.PRODUCTS, deduped);
-        if (corruptedIds.length > 0) {
-          void deleteProductsByIds(corruptedIds);
-        }
+        if (requireCloud && deduped.length === 0) throw new Error("Product catalog missing");
+        if (!requireCloud) setLocal(STORAGE_KEYS.PRODUCTS, deduped);
+        // A catalog read must never delete or resave cloud rows.
         return deduped.length > 0 ? deduped : defaultProducts;
       }
+      if (requireCloud) throw new Error('Product catalog missing');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải products từ Supabase, dùng local fallback:', err);
     }
   }
@@ -951,7 +951,7 @@ export async function getProductionLogsByIds(ids: string[]): Promise<ProductionL
   return [];
 }
 
-export async function getProductionLogs(limitCount?: number): Promise<ProductionLog[]> {
+export async function getProductionLogs(limitCount?: number, requireCloud = false): Promise<ProductionLog[]> {
   if (supabase && isSupabaseConfigured) {
     try {
       const PAGE_SIZE = 1000;
@@ -984,14 +984,18 @@ export async function getProductionLogs(limitCount?: number): Promise<Production
         offset += data.length;
       }
 
-      if (allRows.length > 0) {
+      if (requireCloud && allRows.length === 0 && getLocal<ProductionLog[]>(STORAGE_KEYS.PRODUCTION_LOGS, []).length > 0) {
+        throw new Error("Unexpected empty production log snapshot; retained cache");
+      }
+      if (allRows.length > 0 || requireCloud) {
         const mapped: ProductionLog[] = allRows.map(mapRowToProductionLog);
         // Tự động dọn dẹp các bản ghi trùng lặp (nếu có từ trước)
         const { deduplicated } = deduplicateProductionLogs(mapped);
-        setLocal(STORAGE_KEYS.PRODUCTION_LOGS, deduplicated);
+        if (!requireCloud) setLocal(STORAGE_KEYS.PRODUCTION_LOGS, deduplicated);
         return deduplicated;
       }
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải production_logs từ Supabase, dùng local fallback:', err);
     }
   }
@@ -1599,7 +1603,7 @@ export type MonthlyPlanData = {
   [yearMonth: string]: { [productId: string]: { [day: number]: number } };
 };
 
-export async function getMonthlyPlan(): Promise<MonthlyPlanData> {
+export async function getMonthlyPlan(requireCloud = false): Promise<MonthlyPlanData> {
   const today = new Date();
   const currentYearMonthStr = today.getFullYear() + '-' + String(today.getMonth() + 1).padStart(2, '0');
   const initial: MonthlyPlanData = { [currentYearMonthStr]: {} };
@@ -1618,10 +1622,12 @@ export async function getMonthlyPlan(): Promise<MonthlyPlanData> {
       );
 
       if (!error && data && data.plan_data) {
-        setLocal(STORAGE_KEYS.MONTHLY_PLAN, data.plan_data);
+        if (!requireCloud) setLocal(STORAGE_KEYS.MONTHLY_PLAN, data.plan_data);
         return data.plan_data as MonthlyPlanData;
       }
+      if (requireCloud) throw error || new Error('Missing monthly plan');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải monthly_plan từ Supabase, dùng local fallback:', err);
     }
   }

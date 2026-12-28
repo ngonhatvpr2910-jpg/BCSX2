@@ -1270,6 +1270,7 @@ export default function App() {
           {/* ACTIVE TAB: HISTORY DATA */}
           {activeTab === "weekly-report" && (
     <WeeklyReportTab
+      syncStatus={syncStatus}
       setSelectedReportWeek={setSelectedReportWeek}
       selectedReportWeek={selectedReportWeek}
       selectedYear={selectedYear}

@@ -1,3 +1,4 @@
+import { calculateWeeklyBalance } from './weeklyBalance';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -28,12 +29,12 @@ export const useAppLogic = () => {
   const isLoadedRef = useRef(false);
   const syncHistoryRef = useRef<((logs: ProductionLog[]) => void) | null>(null);
   // Nếu đã có dữ liệu cache trong localStorage thì vào app ngay lập tức (0ms), không để người dùng chờ đợi hay giật lag
-  const [isInitialLoading, setIsInitialLoading] = useState(false);
+  const [isInitialLoading, setIsInitialLoading] = useState(isSupabaseConfigured);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'local' | 'error'>(
-    isSupabaseConfigured ? 'synced' : 'local'
+    isSupabaseConfigured ? 'syncing' : 'local'
   );
   const [syncMessage, setSyncMessage] = useState<string>(
-    isSupabaseConfigured ? 'Đã đồng bộ trực tuyến với Supabase' : 'Chế độ Local (Chưa cấu hình Supabase)'
+    isSupabaseConfigured ? 'Đang lấy dữ liệu máy chủ; số liệu tạm thời từ cache' : 'Chế độ Local (Chưa cấu hình Supabase)'
   );
 
   // Khóa chống Echo Loop và chống ghi đè dữ liệu vô hạn lên Supabase
@@ -697,10 +698,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         }));
         sanitizedProductsSigRef.current = nextList.map((p) => `${p.id}:${p.factor}`).join('|');
         setProducts(nextList);
-        if (corruptedIds.length > 0) {
-          void storage.deleteProductsByIds(corruptedIds);
-        }
-        void storage.saveAllProducts(nextList);
+        // Normalize display only; deployment or refresh must not mutate product master records.
       } else {
         sanitizedProductsSigRef.current = prodSig;
       }
@@ -2421,43 +2419,26 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   // Hàm tải / làm mới dữ liệu từ Supabase Cloud (chia 2 đợt chống nghẽn kết nối và chống gọi trùng)
   const refreshFromCloud = useCallback(async (isDeepSync = false) => {
-    if (isRefreshingCloudRef.current && !isDeepSync) {
-      return;
+    if (isRefreshingCloudRef.current) {
+      return false;
     }
     isRefreshingCloudRef.current = true;
     try {
       if (isSupabaseConfigured) {
-        if (isDeepSync) {
-          setSyncStatus('syncing');
-          setSyncMessage('Đang thực hiện làm mới toàn diện từ Cloud...');
-        }
+        setIsInitialLoading(true);
+        setSyncStatus('syncing');
+        setSyncMessage('Đang lấy dữ liệu máy chủ; số liệu tạm thời từ cache');
       } else {
         setSyncStatus('local');
         setSyncMessage('Chế độ Local (Chưa cấu hình Supabase)');
       }
 
-      if (isDeepSync) {
-        // Xóa sạch bộ nhớ tạm cục bộ để đảm bảo lấy dữ liệu 100% từ Cloud
-        storage.cleanupAndOptimizeStorage();
-        // Xóa thêm các key chính yếu để force fetch
-        const mainKeys = [
-          'sunhouse_production_logs_v2',
-          'sunhouse_workers',
-          'sunhouse_attendance_logs',
-          'sunhouse_products_v2',
-          'sunhouse_monthly_plan_v2',
-          'sunhouse_monthly_targets_v2',
-          'sunhouse_declared_imeis',
-          'sunhouse_scanned_imeis'
-        ];
-        mainKeys.forEach(k => localStorage.removeItem(k));
-        console.info('[Sync] Đã xóa cache cục bộ để bắt đầu làm mới toàn diện.');
-      }
+      // Retain the last confirmed cache and drafts until both cloud datasets load.
 
       // Đợt 1: Tải các bảng cấu hình / kế hoạch / chỉ tiêu nhẹ trước để UI sẵn sàng nhanh
       const wave1 = await Promise.allSettled([
-        storage.getProducts(),
-        storage.getMonthlyPlan(),
+        storage.getProducts(true),
+        storage.getMonthlyPlan(true),
         storage.getMonthlyTargets(),
         storage.getMonthlyMetrics(2025),
         storage.getMonthlyMetrics(2026),
@@ -2467,7 +2448,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       const wave2 = await Promise.allSettled([
         storage.getWorkers(),
         storage.getAttendanceLogs(1000),
-        storage.getProductionLogs(),
+        storage.getProductionLogs(undefined, true),
         storage.getAllDailyReports(),
       ]);
 
@@ -2481,6 +2462,17 @@ const [isScrolled, setIsScrolled] = useState(false);
       const loadedAttendance = wave2[1].status === 'fulfilled' ? wave2[1].value : null;
       const loadedLogs = wave2[2].status === 'fulfilled' ? wave2[2].value : null;
       const allDaily = wave2[3].status === 'fulfilled' ? wave2[3].value : null;
+
+      if (isSupabaseConfigured && (wave1[0].status !== 'fulfilled' || wave1[1].status !== 'fulfilled' || wave2[2].status !== 'fulfilled')) {
+        throw new Error('Chưa xác nhận đồng bộ đầy đủ kế hoạch và nhật ký sản xuất');
+      }
+
+      // Commit the local cache only when the critical cloud reads have all completed.
+      try {
+        if (loadedProducts) localStorage.setItem("sunhouse_products_v2", JSON.stringify(loadedProducts));
+        if (loadedPlan) localStorage.setItem("sunhouse_monthly_plan_v2", JSON.stringify(loadedPlan));
+        if (loadedLogs) localStorage.setItem("sunhouse_production_logs_v2", JSON.stringify(loadedLogs));
+      } catch (cacheError) { console.warn("Local cache unavailable", cacheError); }
 
       // Cập nhật State & Local Cache đồng nhất
       if (loadedWorkers) setWorkers(loadedWorkers);
@@ -2579,12 +2571,14 @@ const [isScrolled, setIsScrolled] = useState(false);
         setSyncStatus('synced');
         setSyncMessage('Đã đồng bộ trực tuyến với Supabase');
       }
+      return true;
     } catch (err: any) {
       console.warn('[Supabase] Lỗi khi nạp dữ liệu từ Cloud:', err?.message || err);
       setTimeout(() => { isLoadedRef.current = true; }, 400);
       setIsInitialLoading(false);
-      setSyncStatus('local');
-      setSyncMessage('Đang dùng bộ nhớ máy cục bộ');
+      setSyncStatus(isSupabaseConfigured ? 'error' : 'local');
+      setSyncMessage(isSupabaseConfigured ? 'Chưa đồng bộ đủ kế hoạch và sản lượng; dữ liệu cache chưa xác nhận' : 'Đang dùng bộ nhớ máy cục bộ');
+      return false;
     } finally {
       isRefreshingCloudRef.current = false;
     }
@@ -2608,8 +2602,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   // Khởi chạy khi khởi động ứng dụng & Đăng ký Realtime
   useEffect(() => {
-    // Tự động dọn dẹp các bản nháp chưa ghi nhận của ngày hôm trước
-    storage.cleanupAndOptimizeStorage();
+    // Do not discard unsaved drafts during startup or deployment.
 
     // Tải ngầm từ Cloud sau khi đã hiển thị tức thì giao diện từ localStorage cache (0ms delay)
     const startupSyncTimer = setTimeout(() => {
@@ -4281,23 +4274,27 @@ const [isScrolled, setIsScrolled] = useState(false);
       }
 
       // KHSX tuần = Kế hoạch cơ sở của tuần + KHSX chưa hoàn thành dồn từ tuần trước trong tháng
-      const totalPlan = basePlan + carryOverPlan;
+      const weeklyBalance = calculateWeeklyBalance(basePlan, carryOverPlan, totalActual);
+      const { totalPlan, earlyCredit } = weeklyBalance;
 
       const factor = Number(product.factor ?? 1);
       const basePlanEq = basePlan * factor;
-      const carryOverPlanEq = carryOverPlan * factor;
+      const carryOverPlanEq = weeklyBalance.backlog * factor;
       const totalPlanEq = totalPlan * factor;
       const totalActualEq = totalActual * factor;
 
       // CHÊNH LỆCH KẾT QUẢ SX TUẦN: Tổng thực tế tuần - KHSX tuần (sau cộng dồn)
-      const diff = totalActual - totalPlan;
-      const diffEq = Number((totalActualEq - totalPlanEq).toFixed(2));
+      const diff = weeklyBalance.diff;
+      const earlyCreditEq = earlyCredit * factor;
+      const diffEq = Number((diff * factor).toFixed(2));
 
       return {
         product,
         dayData,
         basePlan,
-        carryOverPlan,
+        carryOverPlan: weeklyBalance.backlog,
+        earlyCredit,
+        earlyCreditEq,
         totalPlan,
         totalActual,
         basePlanEq,
@@ -4335,6 +4332,8 @@ const [isScrolled, setIsScrolled] = useState(false);
     const grandTotal = {
       basePlan: rows.reduce((sum: number, r) => sum + r.basePlan, 0),
       carryOverPlan: rows.reduce((sum: number, r) => sum + r.carryOverPlan, 0),
+      earlyCredit: rows.reduce((sum: number, r) => sum + r.earlyCredit, 0),
+      earlyCreditEq: rows.reduce((sum: number, r) => sum + r.earlyCreditEq, 0),
       plan: rows.reduce((sum: number, r) => sum + r.totalPlan, 0),
       actual: rows.reduce((sum: number, r) => sum + r.totalActual, 0),
       planEq: rows.reduce((sum: number, r) => sum + r.totalPlanEq, 0),
@@ -4378,7 +4377,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       row["KHSX gốc tuần"] = r.basePlan;
       row["KHSX dồn tuần trước"] = r.carryOverPlan;
       row["Tổng KHSX tuần"] = r.totalPlan;
-      row["Tổng thực tế"] = r.totalActual;
+      row["Tổng thực tế tuần"] = r.totalActual;
+      row["Làm trước (số dư theo model)"] = r.earlyCredit;
       row["Chênh lệch"] = r.diff;
       
       return row;
@@ -7556,10 +7556,11 @@ const [isScrolled, setIsScrolled] = useState(false);
       setSyncMessage('Đang lấy lại toàn bộ dữ liệu mới nhất từ hệ thống...');
 
       // 1. Tải mới và làm mới trực tiếp toàn bộ dữ liệu từ Cloud / Supabase
-      await refreshFromCloud();
+      const ok = await refreshFromCloud();
+      if (!ok) return;
 
-      // 2. Tối ưu dung lượng: dọn dẹp các key phiên bản cũ & dữ liệu tạm không cần thiết
-      const optResult = storage.cleanupAndOptimizeStorage();
+      // Keep unsubmitted drafts intact during a server refresh.
+      const optResult = { freedBytes: 0 };
       setStorageInfo(storage.getStorageUsage());
 
       setSyncStatus(isSupabaseConfigured ? 'synced' : 'local');
