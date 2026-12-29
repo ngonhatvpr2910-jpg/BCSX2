@@ -4193,11 +4193,58 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   const isWeeklyReportActive = activeTab === "weekly-report";
   const reportAsOfDate = storage.getTodayDateString();
+  // Keep reporting independent of the editable, reconciled local working set.
+  type WeekSource = { products: ProductDefinition[]; monthlyPlan: Awaited<ReturnType<typeof storage.getMonthlyPlan>>; productionLogs: ProductionLog[]; time: number };
+  const [weekSource, setWeekSource] = useState<WeekSource | null>(null);
+  const [weekFailed, setWeekFailed] = useState(false);
+  const [weekAttempt, setWeekAttempt] = useState(0);
+  const retryCloud = useCallback(() => setWeekAttempt(v => v + 1), []);
+  useEffect(() => {
+    if (!isWeeklyReportActive) { setWeekSource(null); setWeekFailed(false); return; }
+    let disposed = false;
+    let request = 0;
+    let pending = false;
+    const offline = () => {
+      request++; pending = false; setWeekSource(null); setWeekFailed(true);
+    };
+    const load = async () => {
+      if (disposed || pending) return;
+      if (!navigator.onLine || !isSupabaseConfigured || !supabase) { offline(); return; }
+      pending = true;
+      const token = ++request;
+      setWeekFailed(false);
+      try {
+        const [products, monthlyPlan, productionLogs] = await Promise.all([
+          storage.getProducts(true), storage.getMonthlyPlan(true), storage.getProductionLogs(undefined, true)
+        ]);
+        if (disposed || token !== request) return;
+        if (!products?.length || !monthlyPlan || !Array.isArray(productionLogs)) throw new Error('Incomplete weekly source');
+        setWeekSource({ products, monthlyPlan, productionLogs, time: Date.now() });
+      } catch {
+        if (!disposed && token === request) { setWeekSource(null); setWeekFailed(true); }
+      } finally { if (token === request) pending = false; }
+    };
+    const visible = () => { if (!document.hidden) void load(); };
+    setWeekSource(null);
+    void load();
+    const timer = window.setInterval(visible, 90000);
+    window.addEventListener('online', load);
+    window.addEventListener('offline', offline);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      disposed = true; window.clearInterval(timer);
+      window.removeEventListener('online', load);
+      window.removeEventListener('offline', offline);
+      document.removeEventListener('visibilitychange', visible);
+    };
+  }, [isWeeklyReportActive, weekAttempt, syncStatus === 'syncing']);
   const weeklyReportData = useMemo(() => {
-    if (!isWeeklyReportActive) return { rows: [], dayTotals: [], grandTotal: {} };
+    if (!isWeeklyReportActive || !weekSource) return { cloudState: weekFailed ? 'error' : 'loading', retryCloud, rows: [], dayTotals: [], grandTotal: {} };
+    const { products, monthlyPlan, productionLogs } = weekSource;
+    const productionLogsAggIndex = buildProductionLogsAggIndex(productionLogs, products);
     const weeks = getStandardYearWeeks(selectedYear);
     const weekObj = weeks.find(w => w.id === selectedReportWeek);
-    if (!weekObj) return { rows: [], dayTotals: [], grandTotal: {} };
+    if (!weekObj) return { cloudState: 'error', retryCloud, rows: [], dayTotals: [], grandTotal: {} };
 
     const dedupedProducts = deduplicateProductDefinitions(products);
     const filteredProducts = dedupedProducts.filter(p => filterDivision === "ALL" || p.group === filterDivision);
@@ -4217,10 +4264,6 @@ const [isScrolled, setIsScrolled] = useState(false);
           target: product,
           officialLogs: productionLogsAggIndex.dedupedLogs,
           products,
-          liveDraftDate: formDate,
-          liveDraftShift: formShift,
-          liveDraftItems: formModelItems,
-          liveDraftSlots: formSlots,
           preferLiveDraftForCurrentShift: false,
           aggIndex: productionLogsAggIndex,
         });
@@ -4250,7 +4293,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       const planEq = rows.reduce((sum, r) => sum + r.dayData[i].plan * Number(r.product.factor ?? 1), 0);
       const actualEq = rows.reduce((sum, r) => sum + r.dayData[i].actual * Number(r.product.factor ?? 1), 0);
       
-      const dayLogs = productionLogs.filter(log => log.date === weekObj.days[i].dateStr);
+      const dayLogs = productionLogsAggIndex.dedupedLogs.filter(log => log.date === weekObj.days[i].dateStr);
       
       let filteredDayLogsForWorkers = dayLogs;
       if (filterDivision !== "ALL") {
@@ -4282,12 +4325,12 @@ const [isScrolled, setIsScrolled] = useState(false);
     const cumulativePlanEq = rows.reduce((sum, r) => sum + r.planToDate * Number(r.product.factor ?? 1), 0);
     const cumulativeActualEq = rows.reduce((sum, r) => sum + r.actualToDate * Number(r.product.factor ?? 1), 0);
 
-    return { weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
-  }, [isWeeklyReportActive, selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, productionLogsAggIndex, filterDivision, formDate, formShift, formSlots, formModelItems, reportAsOfDate]);
+    return { cloudState: 'ready', cloudTime: weekSource.time, conflictCount: historicalConflicts.length, weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
+  }, [isWeeklyReportActive, selectedYear, selectedReportWeek, weekSource, weekFailed, retryCloud, historicalConflicts.length, filterDivision, reportAsOfDate]);
 
   const handleExportWeeklyExcel = () => {
     const { weekObj, rows } = weeklyReportData;
-    if (!weekObj) return;
+    if (!weekObj || weeklyReportData.cloudState !== 'ready' || !navigator.onLine) return;
 
     const workbook = XLSX.utils.book_new();
     const excelData = rows.map((r, idx) => {
