@@ -21,5 +21,5 @@ export function calculateCurrentWeeklyProgress(
   const planToDate = dueDays.reduce((sum, day) => sum + day.plan, 0);
   const actualToDate = dueDays.reduce((sum, day) => sum + day.actual, 0);
   return { totalPlan, totalActual, planToDate, actualToDate,
-    progressDiff: actualToDate - planToDate, diff: totalActual - totalPlan };
+    progressDiff: actualToDate - planToDate, diff: totalPlan - totalActual };
 }
