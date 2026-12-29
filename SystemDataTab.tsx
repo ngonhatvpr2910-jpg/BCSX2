@@ -1,4 +1,5 @@
 import React from 'react';
+import { resolveProductRecord } from './remainingCalc';
 import {
   RefreshCw, Download, Upload, CheckCircle, Info, FileSpreadsheet, FileCode, Layers, Users, Package, Calendar, Database, ShieldCheck, Sparkles, HardDrive, Zap, Check
 } from 'lucide-react';
@@ -24,7 +25,23 @@ export const SystemDataTab = ({
   scannedImeis = [],
   storageInfo,
   handleOptimizeStorage,
+  monthlyPlan = {},
 }: any) => {
+  const issues = React.useMemo(() => {
+    const ids = new Map(products.map((p: any) => [p.id, p]));
+    return productionLogs.flatMap((log: any) => {
+      const direct: any = ids.get(log.productId);
+      const matched = resolveProductRecord(log, products);
+      const reasons: string[] = [];
+      if (!direct) reasons.push('ID danh mục cũ/chưa có');
+      if (direct && matched && direct.id !== matched.id) reasons.push('ID khác mã nhận diện');
+      if (direct && Number.isFinite(log.equivalentFactor) && direct.factor !== log.equivalentFactor) reasons.push('HSQĐ lịch sử khác danh mục');
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(log.date || '')) reasons.push('Ngày chưa hợp lệ');
+      return reasons.length ? [{ log, matched, reasons }] : [];
+    });
+  }, [productionLogs, products]);
+  const missingPlans = React.useMemo(() => Object.entries(monthlyPlan).flatMap(([month, rows]) =>
+    Object.keys(rows as object).filter(id => !products.some((p: any) => p.id === id.split('::SCOPE:')[0])).map(id => ({month,id}))), [monthlyPlan,products]);
   return (
     <motion.div
       key="system-data"
@@ -34,6 +51,20 @@ export const SystemDataTab = ({
       transition={{ duration: 0.2 }}
       className="space-y-6"
     >
+      <section className="rounded-xl border border-amber-600/50 bg-slate-900 p-4">
+        <h3 className="text-amber-300 font-black">RÀ SOÁT LIÊN KẾT DỮ LIỆU (CHỈ ĐỌC)</h3>
+        <p className="text-slate-300 text-sm">{issues.length} dòng nhật ký cần đối chiếu; {missingPlans.length} dòng kế hoạch có ID chưa khớp danh mục. Không tự sửa nhật ký, không tự cập nhật HSQĐ lịch sử.</p>
+        <details className="mt-2">
+          <summary className="cursor-pointer text-amber-300 font-bold">Xem chi tiết nhật ký và mã kế hoạch</summary>
+          <div className="overflow-auto max-h-72 mt-2">
+            <table className="w-full text-xs text-slate-200">
+              <thead><tr><th>Ngày</th><th>Bộ phận</th><th>Mã ID gốc</th><th>SL</th><th>HSQĐ đã lưu</th><th>Mã nhận diện tham chiếu</th><th>Vấn đề</th></tr></thead>
+              <tbody>{issues.map(({log, matched, reasons}, i) => <tr key={log.id || i} className="border-t border-slate-700"><td>{log.date || 'Chưa có'}</td><td>{log.productGroup}</td><td>{log.productId}</td><td>{log.actualUnits}</td><td>{log.equivalentFactor}</td><td>{matched?.code || 'Chưa xác minh'}</td><td>{reasons.join('; ')}</td></tr>)}</tbody>
+            </table>
+            {missingPlans.map(({month,id}) => <p key={month+id} className="text-amber-200 text-xs">{month}: {id}</p>)}
+          </div>
+        </details>
+      </section>
       <div className="bg-slate-900/60 border border-slate-800 rounded-3xl overflow-hidden shadow-2xl backdrop-blur-md">
         {/* Header - Đồng bộ & Lấy lại dữ liệu hệ thống */}
         <div className="p-8 border-b border-slate-800 bg-gradient-to-br from-slate-900 via-slate-900 to-slate-950">
@@ -47,11 +78,11 @@ export const SystemDataTab = ({
                   <h2 className="text-2xl font-black text-white tracking-tight">Cập Nhật & Đồng Bộ Toàn Bộ Dữ Liệu</h2>
                   <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 flex items-center gap-1">
                     <Zap className="w-3 h-3 text-emerald-400" />
-                    Đồng bộ 100% lên Supabase • Tự động trên tất cả thiết bị
+                    Dữ liệu chính đồng bộ Supabase • Cấu hình báo cáo lưu theo trình duyệt
                   </span>
                 </div>
                 <p className="text-slate-400 text-sm max-w-2xl leading-relaxed">
-                  Toàn bộ dữ liệu được đồng bộ trực tuyến với Supabase Cloud. Mọi thao tác nhập liệu hay sửa đổi trên một máy sẽ tự động cập nhật ngay lập tức sang tất cả các thiết bị khác khi truy cập link Vercel.
+                  Dữ liệu sản xuất chính được đồng bộ Supabase. Các chỉnh tay KPI, mốc chốt tuần và cấu hình báo cáo theo trình duyệt được lưu kèm trong bản sao JSON; cần xuất và khôi phục khi chuyển thiết bị.
                 </p>
               </div>
             </div>

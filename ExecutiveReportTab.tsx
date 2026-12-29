@@ -1,3 +1,4 @@
+import { attendancePercent, aggregateAttendance, finiteMetric, roundedMetric, metricLabel } from './reportAccuracy';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
 import { normalizeShiftKey, resolveProductRecord } from './remainingCalc';
@@ -179,7 +180,7 @@ interface DailyAggStats {
   rosterPeople: number;
   seasonalPeople: number;
   absentPeople: number;
-  attendanceRate: number;
+  attendanceRate: number | null;
 }
 
 export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
@@ -837,10 +838,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const dinhMucNs =
       (officialMandays + seasonalMandays) * INDUSTRIAL_STANDARDS.standardQtyPerManday;
     const nsld = dinhMucNs > 0 ? (actual / dinhMucNs) * 100 : 0;
-    const attendanceRate =
-      officialPeople > 0
-        ? Math.max(0, ((officialPeople - absentPeople) / officialPeople) * 100)
-        : 0;
+    const attendanceRate = attendancePercent(officialPeople, rosterBaseline,
+      officialPeople > 0 || scopedOv.tongNhanSuDiLam !== undefined);
 
     const result: DailyAggStats = {
       khsx,
@@ -886,10 +885,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
         rosterPeople,
         seasonalPeople,
         absentPeople,
-        attendanceRate:
-          officialPeople > 0
-            ? Math.max(0, ((officialPeople - absentPeople) / officialPeople) * 100)
-            : 0,
+        attendanceRate: aggregateAttendance(list.map(x => ({present: x.officialPeople, roster: x.rosterPeople, observed: x.attendanceRate !== null}))),
       };
     }
 
@@ -922,10 +918,10 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
       rosterPeople,
       seasonalPeople,
       absentPeople,
-      attendanceRate:
-        officialPeople > 0
-          ? Math.max(0, ((officialPeople - absentPeople) / officialPeople) * 100)
-          : 0,
+      attendanceRate: aggregateAttendance([
+        ...dateStrs.map(d => getDayLineStats(d, 'RO')).map(x => ({present:x.officialPeople, roster:x.rosterPeople, observed:x.attendanceRate !== null})),
+        ...sharedBgRmaDays.map(x => ({present:x.officialPeople, roster:x.rosterPeople, observed:x.officialPeople > 0 || x.hasSharedData}))
+      ]),
     };
   };
 
@@ -936,72 +932,29 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     dateStrsForRollup: string[],
     legacyWeekOrMonthNum?: { type: 'WEEK' | 'MONTH'; num: number }
   ): {
-    opsError: number;
-    materialError: number;
+    opsError: number | null;
+    materialError: number | null;
     materialNorm: number;
-    totalError: number;
+    totalError: number | null;
     isManual: boolean;
   } => {
     const defaultNorm = store.norms[line].materialNorm;
     const ov = store.qualityPeriodOverrides[periodKey]?.[line];
-
-    // Rollup from daily manual/synced records if any exist
-    const dailyRecs = dateStrsForRollup
-      .map((ds) => store.qualityDaily[ds]?.[line])
-      .filter((x): x is ExecQualityEntry => !!x && (x.opsError !== undefined || x.materialError !== undefined));
-
-    let opsAuto = 0;
-    let matAuto = 0;
-    let normAuto = defaultNorm;
-    let hasDaily = false;
-
-    if (dailyRecs.length > 0) {
-      hasDaily = true;
-      const opsVals = dailyRecs.map((x) => x.opsError).filter((v): v is number => v !== undefined);
-      const matVals = dailyRecs
-        .map((x) => x.materialError)
-        .filter((v): v is number => v !== undefined);
-      const normVals = dailyRecs
-        .map((x) => x.materialNorm)
-        .filter((v): v is number => v !== undefined);
-      opsAuto =
-        opsVals.length > 0 ? opsVals.reduce((a, b) => a + b, 0) / opsVals.length : 0;
-      matAuto =
-        matVals.length > 0 ? matVals.reduce((a, b) => a + b, 0) / matVals.length : 0;
-      if (normVals.length > 0) {
-        normAuto = normVals[normVals.length - 1];
-      }
-    } else if (legacyWeekOrMonthNum?.type === 'WEEK') {
-      const wkStr = `W${legacyWeekOrMonthNum.num}`;
-      const leg = chartWeeklyDclrError.find((w) => w.week === wkStr);
-      if (leg && leg.errorRate !== null) {
-        opsAuto = Number((leg.errorRate * 0.7).toFixed(2));
-        matAuto = Number((leg.errorRate * 0.3).toFixed(2));
-      }
-    } else if (legacyWeekOrMonthNum?.type === 'MONTH') {
-      const leg = displayMonthlyDclrError.find((m) => m.month === legacyWeekOrMonthNum.num);
-      if (leg && leg.errorRate !== null) {
-        opsAuto = Number((leg.errorRate * 0.7).toFixed(2));
-        matAuto = Number((leg.errorRate * 0.3).toFixed(2));
-      }
-    }
-
-    const opsError = ov?.opsError !== undefined ? ov.opsError : Number(opsAuto.toFixed(2));
-    const materialError =
-      ov?.materialError !== undefined ? ov.materialError : Number(matAuto.toFixed(2));
-    const materialNorm = ov?.materialNorm !== undefined ? ov.materialNorm : normAuto;
-    const totalError =
-      ov?.totalError !== undefined
-        ? ov.totalError
-        : Number((opsError + materialError).toFixed(2));
-
-    return {
-      opsError,
-      materialError,
-      materialNorm,
-      totalError,
-      isManual: !!ov || hasDaily,
-    };
+    const dailyRecs = dateStrsForRollup.map(ds => store.qualityDaily[ds]?.[line]).filter((x): x is ExecQualityEntry => !!x);
+    // A percentage across days needs actual inspected/defect counts, not a mean of percentages.
+    // Legacy data is explicitly "Tỉ lệ lỗi thao tác DCLR", not tổng 4M, and belongs to PXLR only.
+    const legacyOps = line !== 'PXLR' ? null : legacyWeekOrMonthNum?.type === 'WEEK'
+      ? finiteMetric(chartWeeklyDclrError.find(w => w.week === `W${legacyWeekOrMonthNum.num}`)?.errorRate)
+      : legacyWeekOrMonthNum?.type === 'MONTH'
+      ? finiteMetric(displayMonthlyDclrError.find(m => m.month === legacyWeekOrMonthNum.num)?.errorRate) : null;
+    const dayRec = periodKey.startsWith('D:') ? dailyRecs[0] : undefined;
+    const opsError = finiteMetric(ov?.opsError) ?? finiteMetric(dayRec?.opsError) ?? legacyOps;
+    const materialError = finiteMetric(ov?.materialError) ?? finiteMetric(dayRec?.materialError);
+    const normVals = dailyRecs.map(x => finiteMetric(x.materialNorm)).filter((x): x is number => x !== null);
+    const materialNorm = finiteMetric(ov?.materialNorm) ?? normVals.at(-1) ?? defaultNorm;
+    const totalError = finiteMetric(ov?.totalError) ?? finiteMetric(dayRec?.totalError) ??
+      (opsError !== null && materialError !== null ? roundedMetric(opsError + materialError, 2) : null);
+    return { opsError, materialError, materialNorm, totalError, isManual: !!ov || dailyRecs.length > 0 };
   };
 
   // Helper to resolve Scrap Cost for a week or month (from detailed items -> legacy -> manual)
@@ -1130,7 +1083,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const norm = store.norms[div];
 
     // Quality & Scrap auto sync for PXLR / RO / BG
-    let autoErr = 0;
+    let autoErr: number | null = null;
     let autoScrap = 0;
     if (div !== 'RMA') {
       if (summaryTimeMode === 'WEEK') {
@@ -1169,8 +1122,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
     const actual = ov.actual !== undefined ? ov.actual : Math.round(agg.actual);
     const nsld = ov.nsld !== undefined ? ov.nsld : autoNsld;
     const attendance =
-      ov.attendance !== undefined ? ov.attendance : Number(agg.attendanceRate.toFixed(1));
-    const errorRate = ov.errorRate !== undefined ? ov.errorRate : Number(autoErr.toFixed(2));
+      finiteMetric(ov.attendance) ?? roundedMetric(agg.attendanceRate);
+    const errorRate = finiteMetric(ov.errorRate) ?? roundedMetric(autoErr, 2);
     const scrapCost = ov.scrapCost !== undefined ? ov.scrapCost : Math.round(autoScrap);
 
     return {
@@ -2132,7 +2085,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                   const data = getSummaryDivisionData(div);
                   const renderEditableCardValue = (
                     metric: keyof Omit<ExecKpiOverride, 'rmaNote'>,
-                    val: number,
+                    val: number | null,
                     suffix: string,
                     colorClass: string,
                     formatFn?: (n: number) => string
@@ -2160,20 +2113,20 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                         type="button"
                         onClick={() => {
                           setEditingKpiCell({ div, metric });
-                          setKpiDraftVal(String(val));
+                          setKpiDraftVal(val === null ? '' : String(val));
                         }}
                         title="Nhấp để nhập / chỉnh sửa số liệu thủ công (xóa trống để về tự động)"
                         className={`text-2xl font-black tracking-tight tabular-nums cursor-pointer hover:underline decoration-dashed text-left ${colorClass}`}
                       >
-                        {formatFn ? formatFn(val) : `${val.toLocaleString('vi-VN')}${suffix}`}
+                        {val === null ? 'Chưa có dữ liệu' : formatFn ? formatFn(val) : `${val.toLocaleString('vi-VN')}${suffix}`}
                       </button>
                     );
                   };
 
                   const isPlanMet = data.khsx > 0 && data.actual >= data.khsx;
                   const isNsldMet = data.nsld >= data.norm.nsldTarget;
-                  const isAttMet = data.attendance >= data.norm.attendanceTarget;
-                  const isErrMet = data.errorRate <= data.norm.errorNorm4M;
+                  const isAttMet = data.attendance !== null && data.attendance >= data.norm.attendanceTarget;
+                  const isErrMet = data.errorRate !== null && data.errorRate <= data.norm.errorNorm4M;
 
                   return (
                     <div key={div} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
@@ -2287,7 +2240,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                       {/* 4. ĐI LÀM */}
                       <div
                         className={`bg-white rounded-xl border p-3.5 shadow-xs flex flex-col justify-between ${
-                          data.attendance === 0
+                          data.attendance === null
                             ? 'border-slate-200'
                             : isAttMet
                             ? 'border-emerald-300'
@@ -2300,14 +2253,14 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                           </span>
                           <span
                             className={`px-2 py-0.5 rounded text-[10px] font-black shrink-0 ${
-                              data.attendance === 0
+                              data.attendance === null
                                 ? 'bg-slate-100 text-slate-600'
                                 : isAttMet
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : 'bg-amber-50 text-amber-700'
                             }`}
                           >
-                            {data.attendance === 0
+                            {data.attendance === null
                               ? 'Chưa có'
                               : isAttMet
                               ? `Đạt MT ≥${data.norm.attendanceTarget}%`
@@ -2319,7 +2272,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                             'attendance',
                             data.attendance,
                             '%',
-                            data.attendance === 0
+                            data.attendance === null
                               ? 'text-slate-500'
                               : isAttMet
                               ? 'text-emerald-700'
@@ -2365,7 +2318,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                           {/* 5. TỈ LỆ LỖI */}
                           <div
                             className={`bg-white rounded-xl border p-3.5 shadow-xs flex flex-col justify-between ${
-                              isErrMet ? 'border-emerald-300' : 'border-rose-300'
+                              data.errorRate === null ? 'border-slate-200' : isErrMet ? 'border-emerald-300' : 'border-rose-300'
                             }`}
                           >
                             <div className="flex items-start justify-between gap-2">
@@ -2374,12 +2327,12 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                               </span>
                               <span
                                 className={`px-2 py-0.5 rounded text-[10px] font-black shrink-0 ${
-                                  isErrMet
+                                  data.errorRate === null ? 'bg-slate-100 text-slate-600' : isErrMet
                                     ? 'bg-emerald-50 text-emerald-700'
                                     : 'bg-rose-50 text-rose-700'
                                 }`}
                               >
-                                {isErrMet ? 'Đạt ĐM' : 'Vượt ĐM'}
+                                {data.errorRate === null ? 'Chưa có dữ liệu' : isErrMet ? 'Đạt ĐM' : 'Vượt ĐM'}
                               </span>
                             </div>
                             <div className="my-2">
@@ -2387,7 +2340,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                                 'errorRate',
                                 data.errorRate,
                                 '%',
-                                isErrMet ? 'text-emerald-700' : 'text-rose-600'
+                                data.errorRate === null ? 'text-slate-500' : isErrMet ? 'text-emerald-700' : 'text-rose-600'
                               )}
                             </div>
                             <div className="flex items-center justify-between text-[11px] font-bold text-emerald-700">
@@ -2463,8 +2416,8 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                                 <input
                                   type="number"
                                   step="any"
-                                  value={isManual ? val : ''}
-                                  placeholder={String(val)}
+                                  value={isManual ? (val ?? '') : ''}
+                                  placeholder={val === null ? "Chưa có dữ liệu" : String(val)}
                                   onChange={(e) => {
                                     const raw = e.target.value.trim();
                                     persistStore((prev) => {
@@ -2762,7 +2715,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                           <LabelList
                             dataKey="value"
                             position="top"
-                            formatter={(v: unknown) => `${v}%`}
+                            formatter={(v: unknown) => finiteMetric(v) === null ? '' : `${v}%`}
                             style={{ fontSize: 12, fontWeight: 800, fill: '#0f172a' }}
                           />
                         </Bar>
@@ -2788,7 +2741,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                           <LabelList
                             dataKey="value"
                             position="top"
-                            formatter={(v: unknown) => `${v}%`}
+                            formatter={(v: unknown) => finiteMetric(v) === null ? '' : `${v}%`}
                             style={{ fontSize: 12, fontWeight: 800, fill: '#0f172a' }}
                           />
                         </Bar>
@@ -2956,7 +2909,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                       {(['PXLR', 'RO', 'BG'] as ExecQualityLineKey[]).map((line) => {
                         const rec = store.qualityDaily[qualEditDate]?.[line] || {};
                         const total =
-                          (rec.opsError || 0) + (rec.materialError || 0);
+                          (finiteMetric(rec.opsError) !== null && finiteMetric(rec.materialError) !== null ? (rec.opsError! + rec.materialError!) : null);
                         return (
                           <tr key={line}>
                             <td className="px-3 py-2 font-black border">{line}</td>
@@ -2992,7 +2945,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                               </td>
                             ))}
                             <td className="px-3 py-2 text-center font-mono font-black text-blue-700 border">
-                              {total.toFixed(2)}%
+                              {metricLabel(total, 2)}
                             </td>
                           </tr>
                         );
@@ -3029,7 +2982,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                 const renderEditableQCell = (
                   periodKey: string,
                   field: keyof ExecQualityEntry,
-                  val: number,
+                  val: number | null,
                   textClass: string
                 ) => {
                   const isEd =
@@ -3074,12 +3027,12 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                       type="button"
                       onClick={() => {
                         setEditingQualCell({ line: cfg.line, periodKey, field });
-                        setQualDraftVal(String(val));
+                        setQualDraftVal(val === null ? '' : String(val));
                       }}
                       title="Nhấp để sửa thủ công"
                       className={`font-mono font-black cursor-pointer hover:underline ${textClass}`}
                     >
-                      {val}%
+                      {metricLabel(val, 2)}
                     </button>
                   );
                 };
@@ -3123,7 +3076,7 @@ export const ExecutiveReportTab: React.FC<ExecutiveReportTabProps> = ({
                             <LabelList
                               dataKey="lineVal"
                               position="top"
-                              formatter={(v: unknown) => `${v}%`}
+                              formatter={(v: unknown) => finiteMetric(v) === null ? '' : `${v}%`}
                               style={{ fontSize: 11, fontWeight: 800, fill: cfg.lineColor }}
                             />
                           </Line>

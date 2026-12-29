@@ -715,6 +715,8 @@ export function resolveLogEquivalentFactor(
   },
   productsList?: any[]
 ): number {
+  // HSQĐ đã chốt trên nhật ký là hệ số của thời điểm sản xuất, không ghi đè theo danh mục hiện tại.
+  if (typeof log.equivalentFactor === 'number' && Number.isFinite(log.equivalentFactor) && log.equivalentFactor > 0) return log.equivalentFactor;
   const rawId = String(log.productId || "").trim();
   const rawName = String(log.productName || "").trim();
   const rawCode = String(log.productCode || log.code || "").trim();
@@ -725,7 +727,7 @@ export function resolveLogEquivalentFactor(
   const pCodeUpper = rawCode.toUpperCase().replace(/\s+/g, "");
 
   if (productsList && productsList.length > 0) {
-    const logIsMockup = isMockupProductInfo(rawName, rawCode || rawId);
+    const logIsMockup = isMockupProductInfo(rawName, rawCode || (!rawName ? rawId : ""));
     const logIsExplicitFinished =
       pCodeUpper.startsWith("RMV") ||
       pCodeUpper.startsWith("RMA") ||
@@ -734,7 +736,9 @@ export function resolveLogEquivalentFactor(
       pIdUpper.startsWith("RMA") ||
       pIdUpper.startsWith("BBD") ||
       (Boolean(rawName) && !logIsMockup);
-    const logIsRma = isRmaProductInfo(rawGroup, rawName, rawCode, rawId);
+    const group = rawGroup.toUpperCase() === 'RO' ? 'MLN' : rawGroup.toUpperCase();
+    const logIsRma = group ? group === 'RMA' : isRmaProductInfo(rawGroup, rawName, rawCode, rawId);
+    const sameGroup = (p: any) => !group || p?.group === group;
 
     const hasValidFactor = (p: any) =>
       p && typeof p.factor === "number" && Number.isFinite(p.factor) && p.factor > 0;
@@ -749,7 +753,7 @@ export function resolveLogEquivalentFactor(
         const matchIsMockup = isMockupProductInfo(byId.name, byId.code);
         const contradicts =
           (logIsMockup && !matchIsMockup) || (logIsExplicitFinished && matchIsMockup);
-        if (!contradicts && hasValidFactor(byId)) {
+        if (!contradicts && sameGroup(byId) && hasValidFactor(byId)) {
           return byId.factor;
         }
         if (contradicts) {
@@ -764,7 +768,7 @@ export function resolveLogEquivalentFactor(
       const byExactCode = productsList.find(
         (p: any) => String(p?.code || "").toUpperCase().replace(/\s+/g, "") === codeTarget
       );
-      if (byExactCode && hasValidFactor(byExactCode)) {
+      if (byExactCode && sameGroup(byExactCode) && isMockupProductInfo(byExactCode.name, byExactCode.code) === logIsMockup && hasValidFactor(byExactCode)) {
         return byExactCode.factor;
       }
     }
@@ -786,12 +790,11 @@ export function resolveLogEquivalentFactor(
         const pCanonical = getProductModelCode(p.name || "", p.code || "").toUpperCase();
         const pCleanCode = cleanModelCode(p.code || "").toUpperCase();
         if (pCanonical !== token && pCleanCode !== token) return false;
-        return isMockupProductInfo(p.name, p.code) === logIsMockup;
+        return sameGroup(p) && isMockupProductInfo(p.name, p.code) === logIsMockup && isRmaProductInfo(p.group, p.name, p.code, p.id) === logIsRma;
       });
       if (candidates.length > 0) {
         const preferred =
-          candidates.find((p: any) => isRmaProductInfo(p.group, p.name, p.code, p.id) === logIsRma) ||
-          candidates[0];
+          candidates.find((p: any) => isRmaProductInfo(p.group, p.name, p.code, p.id) === logIsRma);
         if (hasValidFactor(preferred)) {
           return preferred.factor;
         }
@@ -803,7 +806,7 @@ export function resolveLogEquivalentFactor(
       const byExactName = productsList.find((p: any) => {
         if (!p) return false;
         const nameClean = String(p.name || "").toUpperCase().replace(/\s+/g, "");
-        return nameClean === pNameUpper && isMockupProductInfo(p.name, p.code) === logIsMockup;
+        return nameClean === pNameUpper && sameGroup(p) && isMockupProductInfo(p.name, p.code) === logIsMockup && isRmaProductInfo(p.group, p.name, p.code, p.id) === logIsRma;
       });
       if (byExactName && hasValidFactor(byExactName)) {
         return byExactName.factor;
@@ -811,7 +814,7 @@ export function resolveLogEquivalentFactor(
     }
 
     // Không fallback sang mô hình nếu log ghi rõ là thành phẩm
-    if (contradictoryIdMatch && !logIsExplicitFinished && hasValidFactor(contradictoryIdMatch)) {
+    if (contradictoryIdMatch && !logIsExplicitFinished && !rawName && !rawCode && sameGroup(contradictoryIdMatch) && hasValidFactor(contradictoryIdMatch)) {
       return contradictoryIdMatch.factor;
     }
   }

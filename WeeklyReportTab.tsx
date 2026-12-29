@@ -303,12 +303,15 @@ export const WeeklyReportTab = ({
                           // If cumulative is achieved, but today failed, we still show ĐẠT (on track) 
                           // unless today's achievement is the primary indicator user wants.
                           // Based on "ngày đạt thì tuần đạt", but "lũy kế không đạt thì chưa đạt":
-                          const status = isCumulativeAchieved ? "ĐẠT KẾ HOẠCH" : "CHƯA ĐẠT KẾ HOẠCH";
-                          const color = isCumulativeAchieved ? "bg-emerald-500/20 text-emerald-400" : "bg-rose-500/20 text-rose-500";
+                          const fullPlan = data.grandTotal.planEq;
+                          const fullActual = data.grandTotal.actualEq + (data.grandTotal.earlyCreditEq || 0);
+                          const status = fullPlan <= 0 ? "CHƯA CÓ KẾ HOẠCH" : fullActual >= fullPlan ? "ĐẠT KẾ HOẠCH TUẦN" : "CHƯA ĐẠT KẾ HOẠCH TUẦN";
+                          const color = fullPlan > 0 && fullActual >= fullPlan ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400";
                           
                           return (
                             <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${color}`}>
                               {status}
+                              {fullPlan > 0 && fullActual < fullPlan && isCumulativeAchieved && <span className="block text-[9px] normal-case">Đúng tiến độ lũy kế đến ngày có số liệu</span>}
                             </span>
                           );
                         })()}

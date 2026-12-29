@@ -1337,6 +1337,7 @@ export default function App() {
               refreshFromCloud={refreshFromCloud}
               productionLogs={productionLogs}
               products={products}
+              monthlyPlan={monthlyPlan}
               workers={workers}
               attendanceLogs={attendanceLogs}
               declaredImeis={declaredImeis}

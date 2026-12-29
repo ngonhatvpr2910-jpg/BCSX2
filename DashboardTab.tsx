@@ -137,7 +137,7 @@ export const DashboardTab = ({
                   </div>
                   <div className="mt-2 text-xs flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-rose-500"></span>
-                    <span className="text-slate-400">Target sản lượng chi nhánh</span>
+                    <span className="text-slate-400">{filterDivision === "ALL" ? "KHSX thành phẩm RO + Bếp Gas (không gồm RMA)" : "KHSX bộ phận đang chọn"}</span>
                   </div>
                 </div>
 
@@ -165,14 +165,14 @@ export const DashboardTab = ({
                   <div className="mt-2 text-xs flex items-center justify-between">
                     <span className="text-slate-400 flex items-center gap-1">
                       <span className="w-1.5 h-1.5 rounded-full bg-cyan-500"></span>
-                      Tiến độ đạt tháng
+                      Tiến độ đạt tháng {filterDivision === "ALL" && "(RO + Bếp Gas)"}
                     </span>
                     <span className="font-mono font-bold text-cyan-400">
                       {Number.isNaN(kpis.currentJulyCompletionRate) ? "0" : kpis.currentJulyCompletionRate}%
                     </span>
                   </div>
                   <div className="mt-1 text-[10px] text-slate-500 font-mono italic">
-                    Công thức: (Thực hiện lũy kế / Tổng SP quy đổi KH) * 100
+                    Công thức: (Thực hiện lũy kế / Tổng SP quy đổi KH) × 100. {filterDivision === "ALL" && "NSLĐ toàn PX bao gồm RMA."}
                   </div>
                 </div>
 
@@ -682,7 +682,7 @@ export const DashboardTab = ({
                     </div>
                   </div>
                   <p className="text-[11px] text-slate-400 mt-1 italic">
-                    * Lưu ý: Dữ liệu tuần ở 2 mục dưới đây là dữ liệu tuần theo năm và tính từ thứ 6 tuần này đến thứ 5 của tuần tiếp theo.
+                    * Lưu ý: Dữ liệu tuần ở 2 mục dưới đây tính từ thứ 6 đến thứ 5. Số hiện có là của toàn phân xưởng; không tự phân bổ cho từng bộ phận.
                   </p>
                 </div>
 
@@ -706,6 +706,8 @@ export const DashboardTab = ({
                               <input 
                                 type="number" 
                                 value={w.scrapCost === null || Number.isNaN(Number(w.scrapCost)) ? "" : w.scrapCost}
+                                disabled={filterDivision !== "ALL"}
+                                title={filterDivision !== "ALL" ? "Chưa có dữ liệu riêng bộ phận; chỉ nhập ở Toàn PX" : ""}
                                 onChange={(e) => updateScrapMetric("weekly", w.week, e.target.value)}
                                 className="w-full min-w-[70px] bg-transparent text-right outline-none p-1 rounded font-semibold text-[11px] [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none hover:bg-slate-800/50 focus:bg-slate-800 focus:text-rose-400"
                                 placeholder="—"
@@ -743,6 +745,8 @@ export const DashboardTab = ({
                                 type="number" 
                                 step="0.1"
                                 value={w.errorRate === null || Number.isNaN(Number(w.errorRate)) ? "" : w.errorRate}
+                                disabled={filterDivision !== "ALL"}
+                                title={filterDivision !== "ALL" ? "Chưa có dữ liệu riêng bộ phận; chỉ nhập ở Toàn PX" : ""}
                                 onChange={(e) => updateDclrErrorMetric("weekly", w.week, e.target.value)}
                                 className={`w-full min-w-[50px] bg-transparent text-center outline-none p-1 rounded font-semibold text-[11px] hover:bg-slate-800/50 focus:bg-slate-800 ${
                                   w.errorRate === null ? "text-slate-500" :

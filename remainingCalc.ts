@@ -219,7 +219,7 @@ export function resolveProductRecord(
 
   const idUpper = String(rawId).trim().toUpperCase();
   const codeUpper = String(rawCode).trim().toUpperCase();
-  const entityIsMockup = isMockupProduct(rawName, rawCode || rawId);
+  const entityIsMockup = isMockupProduct(rawName, rawCode || (!rawName ? rawId : ''));
   const entityIsExplicitFinished =
     codeUpper.startsWith('RMV') ||
     codeUpper.startsWith('RMA') ||
@@ -228,7 +228,15 @@ export function resolveProductRecord(
     idUpper.startsWith('RMA') ||
     idUpper.startsWith('BBD') ||
     (Boolean(rawName) && !entityIsMockup);
-  const entityIsRma = isRmaProductInfo(rawGroup, rawName, rawCode, rawId);
+  const explicitGroup = String(rawGroup).trim().toUpperCase();
+  const normalizedGroup = explicitGroup === 'RO' ? 'MLN' : explicitGroup;
+  const entityIsRma = normalizedGroup ? normalizedGroup === 'RMA' : isRmaProductInfo(rawGroup, rawName, rawCode, rawId);
+  const sameGroup = (p: ProductDefinition) => !normalizedGroup || p.group === normalizedGroup;
+  const sameKind = (p: ProductDefinition) => sameGroup(p) &&
+    isMockupProduct(p.name, p.code) === entityIsMockup &&
+    isRmaProductInfo(p.group, p.name, p.code, p.id) === entityIsRma;
+  const explicitCodeModel = rawCode ? getProductModelCode(rawCode).toUpperCase() : '';
+  const sameExplicitModel = (p: ProductDefinition) => !explicitCodeModel || getProductModelCode(p.name, p.code).toUpperCase() === explicitCodeModel;
 
   let matched: ProductDefinition | null = null;
   let contradictoryIdMatch: ProductDefinition | null = null;
@@ -240,7 +248,7 @@ export function resolveProductRecord(
       const matchIsMockup = isMockupProduct(byId.name, byId.code);
       const contradicts =
         (entityIsMockup && !matchIsMockup) || (entityIsExplicitFinished && matchIsMockup);
-      if (!contradicts) {
+      if (!contradicts && sameGroup(byId) && sameExplicitModel(byId)) {
         matched = byId;
       } else {
         contradictoryIdMatch = byId;
@@ -251,11 +259,11 @@ export function resolveProductRecord(
   // 2. Exact raw code match (giữ phân biệt MMKRO... vs RMV... vs RMA...)
   if (!matched && codeUpper) {
     const byExactCode = cache.byExactCode.get(codeUpper);
-    if (byExactCode) matched = byExactCode;
+    if (byExactCode && sameKind(byExactCode)) matched = byExactCode;
   }
   if (!matched && idUpper) {
     const byIdAsCode = cache.byExactCode.get(idUpper);
-    if (byIdAsCode) matched = byIdAsCode;
+    if (byIdAsCode && sameKind(byIdAsCode) && sameExplicitModel(byIdAsCode)) matched = byIdAsCode;
   }
 
   // 3. Cleaned code / canonical model code match (tách biệt tuyệt đối mô hình vs thành phẩm & RMA)
@@ -286,8 +294,7 @@ export function resolveProductRecord(
       // và không ghép nhầm nhóm RMA với thành phẩm thường (MLN/BG)
       const kindMatches = rawMatches.filter(
         (p) =>
-          isMockupProduct(p.name, p.code) === entityIsMockup &&
-          isRmaProductInfo(p.group, p.name, p.code, p.id) === entityIsRma
+          sameKind(p) && sameExplicitModel(p)
       );
       if (kindMatches.length === 0) continue;
 
@@ -297,7 +304,7 @@ export function resolveProductRecord(
   }
 
   // Chỉ fallback về contradictoryIdMatch khi entity không rõ là thành phẩm
-  if (!matched && contradictoryIdMatch && !entityIsExplicitFinished) {
+  if (!matched && contradictoryIdMatch && !entityIsExplicitFinished && sameGroup(contradictoryIdMatch) && sameExplicitModel(contradictoryIdMatch) && !rawName && !rawCode) {
     matched = contradictoryIdMatch;
   }
 

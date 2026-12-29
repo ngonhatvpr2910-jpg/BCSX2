@@ -1,3 +1,4 @@
+import { finiteMetric, readReportConfiguration, restoreReportConfiguration, operationalNsldTarget } from './reportAccuracy';
 import { calculateWeeklyBalance } from './weeklyBalance';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import * as XLSX from 'xlsx';
@@ -219,6 +220,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   const updateScrapMetric = (type: "monthly" | "weekly", identifier: number | string, value: string) => {
     const numericValue = value === "" ? null : Number(value);
+    if (filterDivision !== "ALL" || (numericValue !== null && (!Number.isFinite(numericValue) || numericValue < 0))) return;
     if (type === "monthly") {
       setMonthlyScrap(prev => {
         const next = [...prev];
@@ -237,6 +239,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   const updateDclrErrorMetric = (type: "monthly" | "weekly", identifier: number | string, value: string) => {
     const numericValue = value === "" ? null : Number(value);
+    if (filterDivision !== "ALL" || (numericValue !== null && (!Number.isFinite(numericValue) || numericValue < 0))) return;
     if (type === "monthly") {
       setMonthlyDclrError(prev => {
         const next = [...prev];
@@ -315,7 +318,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     let full = Array.from({ length: 53 }).map((_, i) => ({ week: "W" + (1 + i), errorRate: null }));
     arr.forEach(a => {
       const idx = full.findIndex(f => f.week === a.week);
-      if (idx !== -1) full[idx].errorRate = a.errorRate;
+      if (idx !== -1) full[idx].errorRate = finiteMetric(a.errorRate);
     });
     return full;
   });
@@ -402,7 +405,7 @@ const [isScrolled, setIsScrolled] = useState(false);
           const hourlySum = calculateModelTotalActual(cleanHourly);
           const actualUnits = hourlySum > 0 ? hourlySum : (Number(log.actualUnits) || 0);
           const factor = resolveLogEquivalentFactor(log, SUNHOUSE_PRODUCTS);
-          const equivalentProducts = Math.round(actualUnits * factor);
+          const equivalentProducts = finiteMetric(log.equivalentProducts) ?? Math.round(actualUnits * factor);
           return {
             ...log,
             lineName,
@@ -2385,7 +2388,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           const calculatedProductivity = (totalMandays > 0 && !Number.isNaN(Number(totalEq)))
             ? Number(((totalEq / totalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (m.laborProductivityPercent || 100);
+            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
 
           return {
             ...m,
@@ -3865,7 +3868,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         else if (m.month === 7) { res.laborProductivityPercent = 135.5; res.productionMandays = 1408; res.equivalentProducts = 17233; res.actualProducts = 13025; }
         else if (m.month === 8) { res.laborProductivityPercent = 133.6; res.productionMandays = 1625; res.equivalentProducts = 19601; res.actualProducts = 12615; }
         else if (m.month === 9) { res.laborProductivityPercent = 130.98; res.productionMandays = 1916.46; res.equivalentProducts = 22667; res.actualProducts = 15456; }
-        return res;
+        return filterDivision === "ALL" ? res : { ...res, laborProductivityPercent: null, productionMandays: null, equivalentProducts: null, actualProducts: null, attendanceRatePercent: null };
       }
 
       // Ưu tiên số liệu cập nhật thủ công khi xem toàn phân xưởng (cho phép cập nhật thủ công Tháng 10/2026)
@@ -3919,6 +3922,10 @@ const [isScrolled, setIsScrolled] = useState(false);
             addedEqQty += formAggregates.totalEqQtyBG;
             addedActualQty += formAggregates.totalActualQtyBG;
             addedWorkdays += formWorkersCountBG;
+          } else if (filterDivision === "RMA") {
+            addedEqQty += formAggregates.totalEqQtyRMA;
+            addedActualQty += formAggregates.totalActualQtyRMA;
+            addedWorkdays += formWorkersCountRMA;
           }
         }
 
@@ -3929,7 +3936,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           const calculatedProductivity = (finalMandays > 0 && !Number.isNaN(Number(finalEq)) && !Number.isNaN(Number(finalMandays)))
             ? Number(((finalEq / finalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (m.laborProductivityPercent || 100);
+            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
 
           return {
             ...m,
@@ -3948,19 +3955,12 @@ const [isScrolled, setIsScrolled] = useState(false);
           let totalActualOutput = 0;
           
           if (filterDivision === "ALL" || filterDivision === "MLN") {
-            const ratio = filterDivision === "ALL" ? 1 : 0.9;
+            const ratio = 1;
             totalCong += (item.congChinhThuc + item.congThoiVu) * ratio;
             totalOutput += item.outputLineChinh * ratio;
             totalActualOutput += item.actualLineChinh * ratio;
           }
-          if (filterDivision === "ALL" || filterDivision === "RMA") {
-            if (filterDivision === "RMA") {
-               totalCong += (item.congChinhThuc + item.congThoiVu) * 0.1;
-               totalOutput += item.outputLineChinh * 0.1;
-               totalActualOutput += item.actualLineChinh * 0.1;
-            }
-          }
-          if (filterDivision === "ALL" || filterDivision === "BG") {
+          if (filterDivision === "ALL") {
             totalCong += gasRow.congGasStove + gasRow.congSeasonal + gasRow.congRma;
             totalOutput += gasRow.outputStove + gasRow.outputRma;
             totalActualOutput += gasRow.actualStove + gasRow.actualRma;
@@ -3969,7 +3969,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         };
 
         const assemMonthReports = assemblyDailyReports.filter((r) => !r.isSummary && getMonthFromDateString(r.date) === m.month && r.date.startsWith(m.year.toString()));
-        if (assemMonthReports.length > 0) {
+        if (assemMonthReports.length > 0 && (filterDivision === "ALL" || filterDivision === "MLN")) {
           let finalEq = 0;
           let finalActual = 0;
           let finalMandays = 0;
@@ -3984,7 +3984,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           const calculatedProductivity = finalMandays > 0
             ? Number(((finalEq / finalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (m.laborProductivityPercent || 100);
+            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
 
           return {
             ...m,
@@ -3999,7 +3999,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Áp dụng bộ lọc cho các tháng quá khứ chưa có dữ liệu thực tế từ nhật ký ca
       return {
         ...m,
-        laborProductivityPercent: m.laborProductivityPercent !== null ? Number((m.laborProductivityPercent * (filterDivision === "ALL" ? 1 : filterDivision === "MLN" ? 1.02 : 0.98)).toFixed(2)) : null
+        ...(filterDivision === "ALL" ? {} : { laborProductivityPercent: null, productionMandays: null, equivalentProducts: null, actualProducts: null, attendanceRatePercent: null })
       };
     });
 
@@ -4011,7 +4011,7 @@ const [isScrolled, setIsScrolled] = useState(false);
   const displayWeeklyAttendance = useMemo(() => {
     return WEEKLY_ATTENDANCE.map(w => ({
       ...w,
-      rate: w.rate === null ? null : Number((w.rate * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 1.01 : filterDivision === "RMA" ? 1.02 : 0.99))).toFixed(1))
+      rate: filterDivision === "ALL" ? finiteMetric(w.rate) : null
     }));
   }, [filterDivision]);
 
@@ -4041,74 +4041,39 @@ const [isScrolled, setIsScrolled] = useState(false);
   const displayMonthlyScrap = useMemo(() => {
     const computedFromWeeks = Array(12).fill(null);
     weeklyScrap.forEach(w => {
-      if (w.scrapCost !== null) {
+      if (finiteMetric(w.scrapCost) !== null) {
         const month = getProductionMonthFromWeek(w.week);
         if (month >= 1 && month <= 12) {
           if (computedFromWeeks[month - 1] === null) {
             computedFromWeeks[month - 1] = 0;
           }
-          computedFromWeeks[month - 1] += w.scrapCost;
+          computedFromWeeks[month - 1] += finiteMetric(w.scrapCost)!;
         }
       }
     });
 
     return Array.from({ length: 12 }).map((_, i) => {
       const existing = monthlyScrap.find(m => m.month === i + 1);
-      let scrapCost = existing ? existing.scrapCost : null;
+      let scrapCost = finiteMetric(existing?.scrapCost);
       
       if (computedFromWeeks[i] !== null) {
         scrapCost = computedFromWeeks[i];
       }
 
-      // Enforce historical data for past months (M1-M6) if missing
-      if (scrapCost === null && i < 6) {
-        const defaults = [7819247, 7064628, 28391248, 17490855, 10099929, 5085125];
-        scrapCost = defaults[i];
-      }
 
       return {
         month: i + 1,
-        scrapCost: scrapCost === null ? null : Math.round(scrapCost * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0)))
+        scrapCost: filterDivision === "ALL" ? finiteMetric(scrapCost) : null
       };
     });
   }, [filterDivision, monthlyScrap, weeklyScrap]);
 
-  const displayMonthlyDclrError = useMemo(() => {
-    const computedFromWeeksSum = Array(12).fill(0);
-    const computedFromWeeksCount = Array(12).fill(0);
-    
-    weeklyDclrError.forEach(w => {
-      if (w.errorRate !== null) {
-        const month = getProductionMonthFromWeek(w.week);
-        if (month >= 1 && month <= 12) {
-          computedFromWeeksSum[month - 1] += w.errorRate;
-          computedFromWeeksCount[month - 1] += 1;
-        }
-      }
-    });
-
-    return Array.from({ length: 12 }).map((_, i) => {
-      const existing = monthlyDclrError.find(m => m.month === i + 1);
-      let errorRate = existing ? existing.errorRate : null;
-      
-      if (computedFromWeeksCount[i] > 0) {
-        errorRate = Number((computedFromWeeksSum[i] / computedFromWeeksCount[i]).toFixed(2));
-      }
-
-      // Enforce historical data for past months if missing
-      if (errorRate === null && i < 7) {
-        const defaults = [3.12, 2.95, 3.45, 2.80, 2.65, 2.48, 2.67];
-        errorRate = defaults[i];
-      }
-
-      return {
-        month: i + 1,
-        errorRate: errorRate === null ? null : Number((errorRate * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0))).toFixed(2))
-      };
-    });
-  }, [filterDivision, monthlyDclrError, weeklyDclrError]);
-
-
+  // A monthly defect rate must be an observed monthly rate; weekly percentages cannot
+  // be averaged into a monthly rate without the inspected denominators.
+  const displayMonthlyDclrError = useMemo(() => Array.from({ length: 12 }, (_, i) => ({
+    month: i + 1,
+    errorRate: filterDivision === "ALL" ? finiteMetric(monthlyDclrError.find(m => m.month === i + 1)?.errorRate) : null,
+  })), [filterDivision, monthlyDclrError]);
 
   const displayWeeklyScrap = useMemo(() => {
     const validWeeks = getFridayToThursdayWeeksForMonth(selectedYear, scrapQualityMonth);
@@ -4116,7 +4081,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       .filter(r => validWeeks.includes(r.week))
       .map(r => ({
         ...r,
-        scrapCost: r.scrapCost === null ? null : Math.round(r.scrapCost * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0)))
+        scrapCost: filterDivision === "ALL" ? finiteMetric(r.scrapCost) : null
       }));
   }, [filterDivision, weeklyScrap, selectedYear, scrapQualityMonth]);
 
@@ -4126,7 +4091,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       .filter(r => validWeeks.includes(r.week))
       .map(r => ({
         ...r,
-        errorRate: r.errorRate === null ? null : Number((r.errorRate * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0))).toFixed(2))
+        errorRate: filterDivision === "ALL" ? finiteMetric(r.errorRate) : null
       }));
   }, [filterDivision, weeklyDclrError, selectedYear, scrapQualityMonth]);
 
@@ -4152,7 +4117,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       .filter(r => chartValidWeeks.includes(r.week))
       .map(r => ({
         ...r,
-        scrapCost: r.scrapCost === null ? null : Math.round(r.scrapCost * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0)))
+        scrapCost: filterDivision === "ALL" ? finiteMetric(r.scrapCost) : null
       }));
   }, [filterDivision, weeklyScrap, chartValidWeeks]);
 
@@ -4161,7 +4126,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       .filter(r => chartValidWeeks.includes(r.week))
       .map(r => ({
         ...r,
-        errorRate: r.errorRate === null ? null : Number((r.errorRate * (filterDivision === "ALL" ? 1 : (filterDivision === "MLN" ? 0.7 : filterDivision === "BG" ? 0.3 : 0))).toFixed(2))
+        errorRate: filterDivision === "ALL" ? finiteMetric(r.errorRate) : null
       }));
   }, [filterDivision, weeklyDclrError, chartValidWeeks]);
 
@@ -4465,7 +4430,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           const calculatedProductivity = (finalMandays > 0 && !Number.isNaN(Number(finalEq)) && !Number.isNaN(Number(finalMandays)))
             ? Number(((finalEq / finalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (m.laborProductivityPercent || 100);
+            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
 
           return {
             ...m,
@@ -4483,19 +4448,12 @@ const [isScrolled, setIsScrolled] = useState(false);
           let totalActualOutput = 0;
           
           if (filterDivision === "ALL" || filterDivision === "MLN") {
-            const ratio = filterDivision === "ALL" ? 1 : 0.9;
+            const ratio = 1;
             totalCong += (item.congChinhThuc + item.congThoiVu) * ratio;
             totalOutput += item.outputLineChinh * ratio;
             totalActualOutput += item.actualLineChinh * ratio;
           }
-          if (filterDivision === "ALL" || filterDivision === "RMA") {
-            if (filterDivision === "RMA") {
-               totalCong += (item.congChinhThuc + item.congThoiVu) * 0.1;
-               totalOutput += item.outputLineChinh * 0.1;
-               totalActualOutput += item.actualLineChinh * 0.1;
-            }
-          }
-          if (filterDivision === "ALL" || filterDivision === "BG") {
+          if (filterDivision === "ALL") {
             totalCong += gasRow.congGasStove + gasRow.congSeasonal + gasRow.congRma;
             totalOutput += gasRow.outputStove + gasRow.outputRma;
             totalActualOutput += gasRow.actualStove + gasRow.actualRma;
@@ -4504,7 +4462,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         };
 
         const assemMonthReports = assemblyDailyReports.filter((r) => !r.isSummary && getMonthFromDateString(r.date) === m.month && r.date.startsWith(m.year.toString()));
-        if (assemMonthReports.length > 0) {
+        if (assemMonthReports.length > 0 && (filterDivision === "ALL" || filterDivision === "MLN")) {
           let finalEq = 0;
           let finalActual = 0;
           let finalMandays = 0;
@@ -4519,7 +4477,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
           const calculatedProductivity = finalMandays > 0
             ? Number(((finalEq / finalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (m.laborProductivityPercent || 100);
+            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
 
           return {
             ...m,
@@ -4534,7 +4492,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Áp dụng bộ lọc cho các tháng quá khứ chưa có dữ liệu thực tế từ nhật ký ca
       return {
         ...m,
-        laborProductivityPercent: m.laborProductivityPercent !== null ? Number((m.laborProductivityPercent * (filterDivision === "ALL" ? 1 : filterDivision === "MLN" ? 1.02 : 0.98)).toFixed(2)) : null
+        ...(filterDivision === "ALL" ? {} : { laborProductivityPercent: null, productionMandays: null, equivalentProducts: null, actualProducts: null, attendanceRatePercent: null })
       };
     });
   }, [selectedYear, filterDivision, metrics2025, processedMetrics2026, productionLogs, formDate, formAggregates, formWorkersCount, gasDailyReports, assemblyDailyReports, combinedDailyReports]);
@@ -4564,18 +4522,11 @@ const [isScrolled, setIsScrolled] = useState(false);
       let totalOutput = 0;
       
       if (filterDivision === "ALL" || filterDivision === "MLN") {
-        const ratio = filterDivision === "ALL" ? 1 : 0.9;
+        const ratio = 1;
         totalCong += (item.congChinhThuc + item.congThoiVu) * ratio;
         totalOutput += item.outputLineChinh * ratio;
       }
-      if (filterDivision === "ALL" || filterDivision === "RMA") {
-        const ratio = filterDivision === "ALL" ? 0 : 0.1;
-        if (filterDivision === "RMA") {
-           totalCong += (item.congChinhThuc + item.congThoiVu) * 0.1;
-           totalOutput += item.outputLineChinh * 0.1;
-        }
-      }
-      if (filterDivision === "ALL" || filterDivision === "BG") {
+      if (filterDivision === "ALL") {
         totalCong += gasRow.congGasStove + gasRow.congSeasonal + gasRow.congRma;
         totalOutput += gasRow.outputStove + gasRow.outputRma;
       }
@@ -4650,7 +4601,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       });
       
       newDaily.sort((a, b) => new Date(a.rawDate).getTime() - new Date(b.rawDate).getTime());
-      return [...historicalDaily, ...newDaily.map(d => ({ name: d.name, value: d.value }))];
+      return [...historicalDaily.filter(d => (filterDivision === "ALL" || filterDivision === "MLN") && d.value > 0), ...newDaily.map(d => ({ name: d.name, value: d.value }))];
     }
 
     if (laborViewMode === "weekly") {
@@ -4698,7 +4649,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       });
       newWeekly.sort((a, b) => a.rawWeek - b.rawWeek);
 
-      return [...historicalWeekly, ...newWeekly.map(w => ({ name: w.name, value: w.value }))];
+      return [...historicalWeekly.filter(d => (filterDivision === "ALL" || filterDivision === "MLN") && d.value > 0), ...newWeekly.map(w => ({ name: w.name, value: w.value }))];
     }
 
     if (laborViewMode === "monthly") {
@@ -4749,15 +4700,11 @@ const [isScrolled, setIsScrolled] = useState(false);
          const gasRow = gasDailyReports.find(g => g.date === item.date) || { congGasStove: 0, congSeasonal: 0, congRma: 0, outputStove: 0, outputRma: 0 } as any;
          
          if (filterDivision === "ALL" || filterDivision === "MLN") {
-            const ratio = filterDivision === "ALL" ? 1 : 0.9;
+            const ratio = 1;
             totalCong += (item.congChinhThuc + item.congThoiVu) * ratio;
             totalOutput += item.outputLineChinh * ratio;
          }
-         if (filterDivision === "RMA") {
-            totalCong += (item.congChinhThuc + item.congThoiVu) * 0.1;
-            totalOutput += item.outputLineChinh * 0.1;
-         }
-         if (filterDivision === "ALL" || filterDivision === "BG") {
+         if (filterDivision === "ALL") {
             totalCong += gasRow.congGasStove + gasRow.congSeasonal + gasRow.congRma;
             totalOutput += gasRow.outputStove + gasRow.outputRma;
          }
@@ -5175,9 +5122,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       });
     }
 
-    const monthTarget = formMonth >= 7 
-      ? (filterDivision === "MLN" ? 125 : filterDivision === "BG" ? 100 : filterDivision === "RMA" ? 110 : 121) 
-      : 110;
+    const monthTarget = operationalNsldTarget(selectedMonth, filterDivision);
     const yearTarget = 110;
 
     // Combined BG + RMA metrics for DCRMA Dashboard
@@ -5323,9 +5268,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   const yearlyChartData = useMemo(() => {
     const applyFilter = (m: MonthlyMetric) => {
-      if (filterDivision === "ALL") return m.laborProductivityPercent;
-      if (m.laborProductivityPercent === null || m.laborProductivityPercent === undefined) return null;
-      return Number((m.laborProductivityPercent * (filterDivision === "MLN" ? 1.02 : 0.98)).toFixed(2));
+      return filterDivision === "ALL" ? finiteMetric(m.laborProductivityPercent) : null;
     };
     
     // Average productivity for 2025 vs 2026
@@ -5333,7 +5276,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     const valid2026 = processedMetrics2026.filter(m => m.laborProductivityPercent !== null);
 
     const avg2025 = valid2025.length > 0 ? valid2025.reduce((sum, m) => sum + (applyFilter(m) || 0), 0) / valid2025.length : 0;
-    const avg2026 = valid2026.length > 0 ? valid2026.reduce((sum, m) => sum + (applyFilter(m) || 0), 0) / valid2026.length : 0;
+    const avg2026 = valid2026.length > 0 ? valid2026.reduce((sum, m) => sum + (m.laborProductivityPercent || 0), 0) / valid2026.length : 0;
 
     return [
       { year: "2025", productivity: Number(avg2025.toFixed(2)) },
@@ -7037,6 +6980,11 @@ const [isScrolled, setIsScrolled] = useState(false);
       return;
     }
 
+    if (!Number.isFinite(Number(prodFormFactor)) || Number(prodFormFactor) <= 0) {
+      setProdFormMessage("⚠️ HSQĐ phải là số dương hợp lệ"); return;
+    }
+    const conflict = products.find(p => p.id !== editingProductId && p.code.trim().toUpperCase() === prodFormCode.trim().toUpperCase() && (editingProductId || p.group !== prodFormGroup));
+    if (conflict) { setProdFormMessage("⚠️ Mã sản phẩm đã tồn tại trong danh mục; kiểm tra đúng nhóm trước khi sửa."); return; }
     if (editingProductId) {
       // Update existing
       const updatedProduct: ProductDefinition = {
@@ -7051,44 +6999,14 @@ const [isScrolled, setIsScrolled] = useState(false);
       storage.saveProduct(updatedProduct);
       setProducts(prev => prev.map(p => p.id === editingProductId ? updatedProduct : p));
 
-      // Đồng bộ liên kết tự động tới tất cả các bản ghi nhật ký ca có mã sản phẩm này
-      setProductionLogs(prevLogs => {
-        let hasChanges = false;
-        const updatedLogs = prevLogs.map(log => {
-          if (log.productId === editingProductId) {
-            hasChanges = true;
-            const newFactor = Number(prodFormFactor);
-            const newEq = Math.round((log.actualUnits || 0) * newFactor);
-            return {
-              ...log,
-              productName: prodFormName,
-              productGroup: prodFormGroup,
-              equivalentFactor: newFactor,
-              equivalentProducts: newEq
-            };
-          }
-          return log;
-        });
-
-        if (hasChanges) {
-          storage.saveAllProductionLogs(updatedLogs);
-          setTimeout(() => syncHistoricalMetricsWithLogs(updatedLogs), 50);
-        }
-        return updatedLogs;
-      });
-
-      setProdFormMessage("✅ Đã cập nhật sản phẩm & tự động liên kết đồng bộ toàn bộ Nhật ký ca!");
+      // Danh mục có thể đổi cho ca tiếp theo; nhật ký quá khứ giữ nguyên HSQĐ, mã và nhóm đã ghi nhận.
+      setProdFormMessage("✅ Đã cập nhật danh mục. Nhật ký và HSQĐ lịch sử được giữ nguyên.");
     } else {
-      // Add new - kiểm tra xem đã tồn tại sản phẩm này trong danh sách hoặc bảng chuẩn chưa
-      const existingProd = products.find(p => 
-        (p.code && cleanModelCode(p.code) === cleanModelCode(prodFormCode)) ||
-        (p.name && getProductModelCode(p.name, p.code) === getProductModelCode(prodFormName, prodFormCode))
-      );
-      const catalogStd = SUNHOUSE_PRODUCTS.find(p =>
-        (p.code && cleanModelCode(p.code) === cleanModelCode(prodFormCode)) ||
-        (p.name && getProductModelCode(p.name, p.code) === getProductModelCode(prodFormName, prodFormCode))
-      );
-      const chosenId = existingProd ? existingProd.id : (catalogStd ? catalogStd.id : `prod-new-${Date.now()}`);
+      // Chỉ cập nhật đúng mã đầy đủ và đúng nhóm, không gộp mô hình / RMA / thành phẩm.
+      const codeKey = prodFormCode.trim().toUpperCase();
+      const existingProd = products.find(p => p.code.trim().toUpperCase() === codeKey && p.group === prodFormGroup);
+      const catalogStd = SUNHOUSE_PRODUCTS.find(p => p.code.trim().toUpperCase() === codeKey && p.group === prodFormGroup);
+      const chosenId = existingProd?.id || catalogStd?.id || `prod-new-${Date.now()}`;
       const newProduct: ProductDefinition = {
         id: chosenId,
         name: prodFormName,
@@ -7100,7 +7018,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       };
       storage.saveProduct(newProduct);
       setProducts(prev => {
-        const filtered = prev.filter(p => p.id !== chosenId && !isSameProduct(p.id, chosenId, [...prev, ...SUNHOUSE_PRODUCTS]));
+        const filtered = prev.filter(p => p.id !== chosenId);
         return deduplicateProductDefinitions([...filtered, newProduct]);
       });
       setProdFormMessage(existingProd ? "✅ Đã cập nhật thông tin model hiện có!" : "✅ Đã thêm sản phẩm mới thành công!");
@@ -7582,7 +7500,8 @@ const [isScrolled, setIsScrolled] = useState(false);
   const handleExportJsonBackup = () => {
     try {
       const backupPayload = {
-        version: "2.0",
+        version: "2.1",
+        reportConfiguration: readReportConfiguration(localStorage),
         app: "Sunhouse Production Management",
         exportDate: new Date().toISOString(),
         productionLogs,
@@ -8227,6 +8146,8 @@ const [isScrolled, setIsScrolled] = useState(false);
           storage.saveScannedImeis(finalScannedImeis)
         ]);
 
+        // Local report settings are included only in versioned JSON; legacy files leave them untouched.
+        const restoredConfigCount = restoreReportConfiguration(localStorage, rawBackupData.reportConfiguration, restoreMode);
         // Giải phóng bộ nhớ tạm thời của file và tối ưu bộ nhớ
         rawBackupData = null;
         storage.cleanupAndOptimizeStorage();
@@ -8238,7 +8159,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         if (isLegacyVersion) {
           setFormMessage(`🎉 Nhận diện thành công file Excel phiên bản cũ (chưa có tab Nhân sự & QR): Đã khôi phục ${finalLogs.length} nhật ký ca, ${finalProducts.length} sản phẩm, KHSX và chỉ số hiệu suất; đồng thời bảo lưu an toàn dữ liệu Nhân sự (${finalWorkers.length} người) & mã IMEI hiện tại!`);
         } else {
-          setFormMessage(`🎉 Khôi phục dữ liệu thành công (${restoreMode === 'overwrite' ? 'Ghi đè' : 'Hợp nhất'}): ${finalLogs.length} nhật ký ca, ${finalProducts.length} sản phẩm, ${finalWorkers.length} nhân sự, ${finalAttendance.length} điểm danh, ${finalDeclaredImeis.length} IMEI! (Đã giải phóng bộ nhớ đệm)`);
+          setFormMessage(`🎉 Khôi phục dữ liệu thành công (${restoreMode === 'overwrite' ? 'Ghi đè' : 'Hợp nhất'}): ${finalLogs.length} nhật ký ca, ${finalProducts.length} sản phẩm, ${finalWorkers.length} nhân sự, ${finalAttendance.length} điểm danh, ${finalDeclaredImeis.length} IMEI! (Đã giải phóng bộ nhớ đệm. Khôi phục ${restoredConfigCount} cấu hình báo cáo của trình duyệt.)`);
         }
         setTimeout(() => setFormMessage(""), 6000);
 

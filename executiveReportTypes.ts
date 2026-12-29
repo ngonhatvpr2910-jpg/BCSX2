@@ -91,13 +91,13 @@ export const EXEC_REPORT_STORAGE_KEY = 'sunhouse_exec_report_store_v1';
 
 export const DEFAULT_EXEC_NORMS: ExecNormsMap = {
   PXLR: {
-    nsldTarget: 120,
+    nsldTarget: 121,
     attendanceTarget: 95,
     errorNorm4M: 7.38,
     materialNorm: 3.7,
   },
   RO: {
-    nsldTarget: 120,
+    nsldTarget: 125,
     attendanceTarget: 95,
     errorNorm4M: 5.2,
     materialNorm: 2.4,
@@ -109,7 +109,7 @@ export const DEFAULT_EXEC_NORMS: ExecNormsMap = {
     materialNorm: 4.0,
   },
   RMA: {
-    nsldTarget: 100,
+    nsldTarget: 110,
     attendanceTarget: 95,
     errorNorm4M: 5.0,
     materialNorm: 2.5,

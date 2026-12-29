@@ -1,3 +1,4 @@
+import { attendancePercent, aggregateAttendance, roundedMetric, metricLabel, operationalNsldTarget } from './reportAccuracy';
 import React, { useState, useMemo, useEffect } from 'react';
 import { motion } from 'motion/react';
 import { normalizeShiftKey, getScopedProductKey, resolveProductRecord } from './remainingCalc';
@@ -567,8 +568,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       const [yStr, mStr, dStr] = dateStr.split('-');
       const ymKey = `${yStr}-${mStr}`;
       const dayNum = Number(dStr);
-      const targetNsldDefault =
-        Number(monthlyTargets[`${Number(yStr)}-${Number(mStr)}`]) || 120;
+      const targetNsldDefault = operationalNsldTarget(Number(mStr), division);
 
       const rawLogs = logsByDate.get(dateStr) || [];
       const mPlan = monthlyPlan[ymKey] || {};
@@ -1104,7 +1104,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
     const monthNorm = monthMandays * INDUSTRIAL_STANDARDS.standardQtyPerManday;
     const avgNsld =
       monthNorm > 0 ? Math.round((monthEqQty / monthNorm) * 1000) / 10 : 0;
-    const targetNsld = Number(monthlyTargets[`${yearNum}-${monthNum}`]) || 120;
+    const targetNsld = operationalNsldTarget(monthNum, division);
 
     // 4. Daily, Weekly, and Monthly Attendance Rates (Tỷ lệ đi làm Ngày / Tuần / Tháng)
     // Strictly matches AutoDailyTrackingTab logic (BG & RMA combined under BG_RMA, official workers only)
@@ -1157,7 +1157,8 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       dateStr: string;
       diLam: number;
       nghi: number;
-      rate: number;
+      rate: number | null;
+      roster: number;
       hasActivity: boolean;
     };
     const attDays: DayAttEntry[] = [];
@@ -1372,7 +1373,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
           ? Math.max(0, Math.round((nhanSuHienHuu - diLam) * 10) / 10)
           : 0;
       const nghi = dayOv.tongNhanSuNghi !== undefined ? dayOv.tongNhanSuNghi : nghiAuto;
-      const rate = diLam > 0 ? Math.max(0, ((diLam - nghi) / diLam) * 100) : 0;
+      const rate = attendancePercent(diLam, nhanSuHienHuu, hasActivity && dateStr <= refDate);
 
       attDays.push({
         dayNum: d,
@@ -1380,6 +1381,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         diLam,
         nghi,
         rate,
+        roster: nhanSuHienHuu,
         hasActivity,
       });
     }
@@ -1387,7 +1389,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
     // Split attDays into weekly segments identical to AutoDailyTrackingTab
     const standardWeeks = getStandardYearWeeks(yearNum);
     const cutoffSet = new Set(activeCutoffs);
-    const weekSegs: { weekNum: number; days: DayAttEntry[]; weekRate: number }[] = [];
+    const weekSegs: { weekNum: number; days: DayAttEntry[]; weekRate: number | null }[] = [];
     let wBuf: DayAttEntry[] = [];
     const flushAttWeek = (days: DayAttEntry[]) => {
       if (days.length === 0) return;
@@ -1396,7 +1398,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       const weekNum = match ? match.id : weekSegs.length + 1;
       const wDiLam = days.reduce((s, x) => s + x.diLam, 0);
       const wNghi = days.reduce((s, x) => s + x.nghi, 0);
-      const weekRate = wDiLam > 0 ? Math.max(0, ((wDiLam - wNghi) / wDiLam) * 100) : 0;
+      const weekRate = aggregateAttendance(days.map(d => ({present: d.diLam, roster: d.roster, observed: d.rate !== null})));
       weekSegs.push({ weekNum, days, weekRate });
     };
     attDays.forEach((day) => {
@@ -1411,10 +1413,10 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
     // Pick target reference day: toDate if it has attendance, otherwise latest active day <= toDate, else toDate
     const exactRefDay = attDays.find((x) => x.dayNum === refDayNum);
     const activeUpToRef = [...attDays]
-      .filter((x) => x.dayNum <= refDayNum && x.hasActivity && x.diLam > 0)
+      .filter((x) => x.dayNum <= refDayNum && x.rate !== null)
       .pop();
     const targetDay =
-      exactRefDay && exactRefDay.hasActivity && exactRefDay.diLam > 0
+      exactRefDay && exactRefDay.rate !== null
         ? exactRefDay
         : activeUpToRef || exactRefDay || attDays[attDays.length - 1];
 
@@ -1422,7 +1424,7 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       weekSegs.find((w) => w.days.some((d) => d.dayNum === targetDay?.dayNum)) || weekSegs[0];
     const mDiLam = attDays.reduce((s, x) => s + x.diLam, 0);
     const mNghi = attDays.reduce((s, x) => s + x.nghi, 0);
-    const monthRate = mDiLam > 0 ? Math.max(0, ((mDiLam - mNghi) / mDiLam) * 100) : 0;
+    const monthRate = aggregateAttendance(attDays.map(d => ({present: d.diLam, roster: d.roster, observed: d.rate !== null})));
 
     return {
       year: yearNum,
@@ -1434,10 +1436,15 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       targetNsld,
       attendance: {
         refDateStr: targetDay?.dateStr || refDate,
-        dayRate: Math.round((targetDay?.rate || 0) * 10) / 10,
+        dayRate: roundedMetric(targetDay?.rate ?? null),
         weekNum: targetWeek?.weekNum || selectedReportWeek,
-        weekRate: Math.round((targetWeek?.weekRate || 0) * 10) / 10,
-        monthRate: Math.round(monthRate * 10) / 10,
+        weekRange: targetWeek ? `${formatShortViDate(targetWeek.days[0].dateStr)}–${formatShortViDate(targetWeek.days[targetWeek.days.length-1].dateStr)}` : "",
+        weekRate: roundedMetric(targetWeek?.weekRate ?? null),
+        weekValidDays: targetWeek?.days.filter(d => d.rate !== null).length ?? 0,
+        weekDays: targetWeek?.days.length ?? 0,
+        monthRate: roundedMetric(monthRate),
+        monthValidDays: attDays.filter(d => d.rate !== null).length,
+        monthDays: attDays.length,
       },
     };
   }, [
@@ -1485,8 +1492,8 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
       monthlySummaryKpis.totalPlan === 0 &&
       monthlySummaryKpis.totalActual === 0 &&
       monthlySummaryKpis.avgNsld === 0 &&
-      att.dayRate === 0 &&
-      att.monthRate === 0
+      att.dayRate === null &&
+      att.monthRate === null
     ) {
       return `• Chưa có dữ liệu sản xuất Tháng ${monthlySummaryKpis.month}/${monthlySummaryKpis.year} (${divLabel}).\n• Cập nhật KHSX Tháng hoặc Nhật ký ca để tự động tổng hợp.`;
     }
@@ -1510,12 +1517,9 @@ export const DailyBriefingTab: React.FC<DailyBriefingTabProps> = ({
         monthlySummaryKpis.avgNsld,
         1
       )}% (${statusText} ${formatViNum(monthlySummaryKpis.targetNsld, 0)}%).`,
-      `• Tỷ lệ đi làm: Ngày ${formatShortViDate(att.refDateStr)}: ${formatViNum(
-        att.dayRate,
-        1
-      )}% | Tuần W${att.weekNum}: ${formatViNum(att.weekRate, 1)}% | Tháng ${
+      `• Tỷ lệ đi làm: Ngày ${formatShortViDate(att.refDateStr)}: ${metricLabel(att.dayRate)} | Tuần chốt W${att.weekNum} (${att.weekRange}): ${metricLabel(att.weekRate)} (${att.weekValidDays}/${att.weekDays} ngày có số) | Tháng ${
         monthlySummaryKpis.month
-      }: ${formatViNum(att.monthRate, 1)}%.`,
+      }: ${metricLabel(att.monthRate)} (${att.monthValidDays}/${att.monthDays} ngày có số).`,
     ].join('\n');
   }, [division, monthlySummaryKpis]);
 

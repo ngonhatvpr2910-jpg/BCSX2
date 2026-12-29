@@ -1,3 +1,4 @@
+import { attendancePercent, aggregateAttendance, roundedMetric, metricLabel } from './reportAccuracy';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { resolveProductRecord } from './remainingCalc';
 import * as XLSX from 'xlsx';
@@ -179,7 +180,7 @@ interface DayMetrics {
   nhanSuHienHuu: number;
   tongNhanSuDiLam: number;
   tongNhanSuNghi: number;
-  tiLeDiLam: number;
+  tiLeDiLam: number | null;
   autoBase: Record<EditableMetricKey, number>;
   overrides: DayOverrideMap;
 }
@@ -210,7 +211,7 @@ interface WeekColumnSummary {
   nhanSuHienHuuRange: string;
   tongNhanSuDiLam: number;
   tongNhanSuNghi: number;
-  tiLeDiLam: number;
+  tiLeDiLam: number | null;
 }
 
 function getGroupForProductDef(p?: Partial<ProductDefinition> | null): 'RO' | 'BG' | 'RMA' {
@@ -1041,10 +1042,7 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
       const nsldTheoNgay =
         dinhMucSlTheoNs > 0 ? (slQuyDoi / dinhMucSlTheoNs) * 100 : 0;
       const tiLeHoanThanhKhsx = khsxNgay > 0 ? (slQuyDoi / khsxNgay) * 100 : 0;
-      const tiLeDiLam =
-        tongNhanSuDiLam > 0
-          ? Math.max(0, ((tongNhanSuDiLam - tongNhanSuNghi) / tongNhanSuDiLam) * 100)
-          : 0;
+      const tiLeDiLam = attendancePercent(tongNhanSuDiLam, nhanSuHienHuu, hasAttendanceActivity && dateStr <= todayStr && (tongNhanSuDiLam > 0 || khsxNgay > 0 || slQuyDoi > 0 || congChinhThuc + congThoiVu > 0));
 
       result.push({
         dayNum: d,
@@ -1163,10 +1161,7 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
 
       const nsldTheoNgay = dinhMucSlTheoNs > 0 ? (slQuyDoi / dinhMucSlTheoNs) * 100 : 0;
       const tiLeHoanThanhKhsx = khsxNgay > 0 ? (slQuyDoi / khsxNgay) * 100 : 0;
-      const tiLeDiLam =
-        tongNhanSuDiLam > 0
-          ? Math.max(0, ((tongNhanSuDiLam - tongNhanSuNghi) / tongNhanSuDiLam) * 100)
-          : 0;
+      const tiLeDiLam = aggregateAttendance(days.map(d => ({ present: d.tongNhanSuDiLam, roster: d.nhanSuHienHuu, observed: d.tiLeDiLam !== null })));
 
       const sDD = String(first.dayNum).padStart(2, '0');
       const eDD = String(last.dayNum).padStart(2, '0');
@@ -1243,10 +1238,7 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
 
     const nsldTheoNgay = dinhMucSlTheoNs > 0 ? (slQuyDoi / dinhMucSlTheoNs) * 100 : 0;
     const tiLeHoanThanhKhsx = khsxNgay > 0 ? (slQuyDoi / khsxNgay) * 100 : 0;
-    const tiLeDiLam =
-      tongNhanSuDiLam > 0
-        ? Math.max(0, ((tongNhanSuDiLam - tongNhanSuNghi) / tongNhanSuDiLam) * 100)
-        : 0;
+    const tiLeDiLam = aggregateAttendance(dayColumns.map(d => ({ present: d.tongNhanSuDiLam, roster: d.nhanSuHienHuu, observed: d.tiLeDiLam !== null })));
 
     const syncedDaysCount = dayColumns.filter((d) => d.hasShiftLogs).length;
 
@@ -1769,9 +1761,9 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
       ),
       buildRow(
         'TỈ LỆ ĐI LÀM (%)',
-        (d) => Number(d.tiLeDiLam.toFixed(1)),
-        (w) => Number(w.tiLeDiLam.toFixed(1)),
-        Number(monthlyTotals.tiLeDiLam.toFixed(1))
+        (d) => roundedMetric(d.tiLeDiLam) ?? "Chưa có dữ liệu",
+        (w) => roundedMetric(w.tiLeDiLam) ?? "Chưa có dữ liệu",
+        roundedMetric(monthlyTotals.tiLeDiLam) ?? "Chưa có dữ liệu"
       ),
     ];
 
@@ -2986,7 +2978,7 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
                       TỈ LỆ ĐI LÀM
                     </span>
                     <span className="px-2 py-0.5 rounded bg-purple-200/80 border border-purple-300 text-[10px] font-bold text-purple-900 whitespace-nowrap">
-                      = (TổngNS - Nghỉ)/TổngNS
+                      = Đi làm / NS hiện hữu
                     </span>
                   </div>
                 </td>
@@ -2995,7 +2987,7 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
                     {week.days.map((day) => {
                       const val = day.tiLeDiLam;
                       const colorClass =
-                        val > 0 ? 'text-purple-700' : 'text-orange-700';
+                        (val ?? 0) > 0 ? 'text-purple-700' : 'text-orange-700';
                       return (
                         <td
                           key={`${day.dateStr}_tldl`}
@@ -3003,25 +2995,27 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
                             day.isSunday ? 'bg-yellow-100/90' : 'bg-white'
                           } ${colorClass}`}
                         >
-                          {formatPercent(val)}
+                          {day.tongNhanSuDiLam > day.nhanSuHienHuu && day.nhanSuHienHuu > 0 ? 'Cần đối chiếu' : metricLabel(val)}
                         </td>
                       );
                     })}
                     <td
                       className={`px-2.5 py-2.5 border-r-2 border-amber-500/70 bg-[#fbbf24] text-center font-mono font-black text-[13px] tabular-nums ${
-                        week.tiLeDiLam > 0 ? 'text-purple-950' : 'text-amber-950'
+                        (week.tiLeDiLam ?? 0) > 0 ? 'text-purple-950' : 'text-amber-950'
                       }`}
                     >
-                      {formatPercent(week.tiLeDiLam)}
+                      {metricLabel(week.tiLeDiLam)}
+                      <div className="text-[9px] font-normal" title="Chỉ tính ngày có dữ liệu nhân sự hợp lệ, loại ngày chưa có số hoặc đi làm vượt hiện hữu">{week.days.filter(d => d.tiLeDiLam !== null).length}/{week.days.length} ngày có số</div>
                     </td>
                   </React.Fragment>
                 ))}
                 <td
                   className={`px-3 py-2.5 bg-purple-100 text-center font-mono font-black text-[13px] tabular-nums border-l-2 border-purple-300 ${
-                    monthlyTotals.tiLeDiLam > 0 ? 'text-purple-950' : 'text-amber-800'
+                    (monthlyTotals.tiLeDiLam ?? 0) > 0 ? 'text-purple-950' : 'text-amber-800'
                   }`}
                 >
-                  {formatPercent(monthlyTotals.tiLeDiLam)}
+                  {metricLabel(monthlyTotals.tiLeDiLam)}
+                  <div className="text-[9px] font-normal" title="Chỉ tính ngày có dữ liệu nhân sự hợp lệ">{dayColumns.filter(d => d.tiLeDiLam !== null).length}/{dayColumns.length} ngày có số</div>
                 </td>
               </tr>
             </tbody>

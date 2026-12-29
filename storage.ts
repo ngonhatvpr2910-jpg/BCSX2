@@ -1,3 +1,4 @@
+import { normalizeScopeKey } from './remainingCalc';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import {
   isValidHourlySlot,
@@ -306,7 +307,7 @@ export function deduplicateProductionLogs(
     const hourlySum = calculateModelTotalActual(cleanHourly);
     const actualUnits = hourlySum > 0 ? hourlySum : (Number(rawLog.actualUnits) || 0);
     const factor = resolveLogEquivalentFactor(rawLog, catalogPool);
-    const equivalentProducts = Math.round(actualUnits * factor);
+    const equivalentProducts = typeof rawLog.equivalentProducts === "number" && Number.isFinite(rawLog.equivalentProducts) && rawLog.equivalentProducts >= 0 ? rawLog.equivalentProducts : Math.round(actualUnits * factor);
     const log: ProductionLog = {
       ...rawLog,
       equivalentFactor: factor,
@@ -316,7 +317,7 @@ export function deduplicateProductionLogs(
     };
 
     // Chuẩn hóa key theo date, shift, productId và lineId
-    const key = `${log.date}_${(log.shift || '').trim()}_${(log.productId || '').trim()}_${(log.lineId || '').trim()}`;
+    const key = `${log.date}_${(log.shift || '').trim()}_${(log.productId || '').trim()}_${(log.lineId || '').trim()}_${normalizeScopeKey(log as any)}`;
     if (!map.has(key)) {
       map.set(key, log);
     } else {
