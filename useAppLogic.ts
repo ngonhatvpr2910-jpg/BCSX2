@@ -2433,9 +2433,11 @@ const [isScrolled, setIsScrolled] = useState(false);
 
 
   // Hàm tải / làm mới dữ liệu từ Supabase Cloud (chia 2 đợt chống nghẽn kết nối và chống gọi trùng)
+  const lastUserInput = useRef(0);
   const refreshFromCloud = useCallback((isDeepSync = false): Promise<boolean> => {
     if (cloudRefreshPromiseRef.current) return cloudRefreshPromiseRef.current;
     isRefreshingCloudRef.current = true;
+    const inputAtStart = lastUserInput.current;
     const initialLogs = productionSnapshotRef.current;
     const initialCache = localStorage.getItem("sunhouse_production_logs_v2");
     const operation = (async () => {
@@ -2452,6 +2454,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Retain the last confirmed cache and drafts until both cloud datasets load.
 
       // Đợt 1: Tải các bảng cấu hình / kế hoạch / chỉ tiêu nhẹ trước để UI sẵn sàng nhanh
+      if (isSupabaseConfigured && !supabase) throw new Error('Cloud client unavailable');
       const [wave1, wave2] = await Promise.all([
         Promise.allSettled([
           storage.getProducts(true),
@@ -2485,7 +2488,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Optional snapshots can be absent or temporarily unavailable. Apply confirmed core
       // data, preserve those local values, and report partial success instead of blocking startup.
       const partialCloud = isSupabaseConfigured && [...wave1, ...wave2].some(result => result.status !== 'fulfilled');
-      if (syncBusy() || initialLogs !== productionSnapshotRef.current ||
+      if (syncBusy() || inputAtStart !== lastUserInput.current || initialLogs !== productionSnapshotRef.current ||
           initialCache !== localStorage.getItem("sunhouse_production_logs_v2")) {
         throw new Error('Có nhật ký đang thay đổi; giữ nguyên dữ liệu trên máy và đồng bộ lại sau');
       }
@@ -2496,16 +2499,30 @@ const [isScrolled, setIsScrolled] = useState(false);
         const raw = localStorage.getItem("sunhouse_production_logs_v2");
         const prior: ProductionLog[] = raw ? JSON.parse(raw) : [];
         const checked = reconcileHistoricalSnapshot(Array.isArray(prior) ? prior : [], loadedLogs, storage.getTodayDateString());
-        conflictRef.current = checked.conflicts;
-        setHistoricalConflicts(checked.conflicts);
-        loadedLogs = checked.rows;
+        // Never feed a reconciled local working copy back into reports. Keep a
+        // separate recovery copy of displaced records before replacing the cache.
+        const localRows = checked.conflicts.map(c => c.local).filter(Boolean);
+        if (localRows.length) {
+          const key = 'sunhouse_local_conflict_archive_v1';
+          const archive = JSON.parse(localStorage.getItem(key) || '[]');
+          if (!Array.isArray(archive)) throw new Error('Invalid local recovery archive');
+          const seen = new Set(archive.map(row => JSON.stringify(row)));
+          for (const row of localRows) {
+            const signature = JSON.stringify(row);
+            if (!seen.has(signature)) { archive.push(row); seen.add(signature); }
+          }
+          localStorage.setItem(key, JSON.stringify(archive));
+        }
+        localStorage.setItem('sunhouse_production_logs_v2', JSON.stringify(loadedLogs));
+        conflictRef.current = [];
+        setHistoricalConflicts([]);
       }
 
       // Commit the local cache only when the critical cloud reads have all completed.
       try {
         if (loadedProducts) localStorage.setItem("sunhouse_products_v2", JSON.stringify(loadedProducts));
         if (loadedPlan) localStorage.setItem("sunhouse_monthly_plan_v2", JSON.stringify(loadedPlan));
-        if (loadedLogs) localStorage.setItem("sunhouse_production_logs_v2", JSON.stringify(loadedLogs));
+        if (loadedLogs && !isSupabaseConfigured) localStorage.setItem("sunhouse_production_logs_v2", JSON.stringify(loadedLogs));
         if (loadedWorkers) localStorage.setItem("sunhouse_workers", JSON.stringify(loadedWorkers));
         if (loadedAttendance) localStorage.setItem("sunhouse_attendance_logs", JSON.stringify(loadedAttendance));
         if (loadedTargets) localStorage.setItem("sunhouse_monthly_targets_v2", JSON.stringify(loadedTargets));
@@ -2671,11 +2688,46 @@ const [isScrolled, setIsScrolled] = useState(false);
     // Do not discard unsaved drafts during startup or deployment.
 
     // Tải ngầm từ Cloud sau khi đã hiển thị tức thì giao diện từ localStorage cache (0ms delay)
-    const startupSyncTimer = setTimeout(() => {
-      refreshFromCloud();
-    }, 150);
-
-    // Debounce / batch queues for realtime broadcast bursts (prevents cascading fetches & rerenders)
+    let autoTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastAccess = 0;
+    let attempts = 0;
+    const noteInput = () => { lastUserInput.current = Date.now(); };
+    const schedule = (delay: number) => {
+      if (autoTimer) clearTimeout(autoTimer);
+      autoTimer = setTimeout(async () => {
+        if (isRealtimeUnmounted || document.hidden) return;
+        if (isSupabaseConfigured && !navigator.onLine) {
+          isLoadedRef.current = true;
+          setIsInitialLoading(false);
+          setSyncStatus('error');
+          setSyncMessage('Mất kết nối. Sẽ tự tải lại Cloud khi có mạng.');
+          return;
+        }
+        const field = document.activeElement;
+        if (syncBusy() || Date.now() - lastUserInput.current < 3000 ||
+            (lastUserInput.current > 0 && field?.matches('input, textarea, [contenteditable=true]') && Date.now() - lastUserInput.current < 15000)) {
+          schedule(2000); return;
+        }
+        lastAccess = Date.now();
+        const ok = await refreshFromCloud().catch(() => false);
+        if (!isRealtimeUnmounted && !ok && navigator.onLine && attempts < 3) {
+          attempts++;
+          schedule(5000 * attempts);
+        }
+      }, delay);
+    };
+    const returned = (event: Event) => {
+      if (document.hidden || !isSupabaseConfigured) return;
+      if (event.type === 'focus' && Date.now() - lastAccess < 5000) return;
+      attempts = 0;
+      schedule(350);
+    };
+    window.addEventListener('input', noteInput, true);
+    window.addEventListener('online', returned);
+    window.addEventListener('pageshow', returned);
+    window.addEventListener('focus', returned);
+    document.addEventListener('visibilitychange', returned);
+    schedule(150);
     let isRealtimeUnmounted = false;
     const pendingLogUpsertIds = new Set<string>();
     const pendingLogDeleteIds = new Set<string>();
@@ -3552,7 +3604,12 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     return () => {
       isRealtimeUnmounted = true;
-      clearTimeout(startupSyncTimer);
+      if (autoTimer) clearTimeout(autoTimer);
+      window.removeEventListener('input', noteInput, true);
+      window.removeEventListener('online', returned);
+      window.removeEventListener('pageshow', returned);
+      window.removeEventListener('focus', returned);
+      document.removeEventListener('visibilitychange', returned);
       if (pendingLogFlushTimer) clearTimeout(pendingLogFlushTimer);
       if (syncSignalTimer) clearTimeout(syncSignalTimer);
       Object.values(tableRefreshTimers).forEach((t) => clearTimeout(t));
@@ -3623,18 +3680,12 @@ const [isScrolled, setIsScrolled] = useState(false);
     // Chỉ tải nhật ký hôm nay, mỗi 30 giây hoặc khi trở lại cửa sổ.
     const intervalId = setInterval(performHeartbeatSync, 30000);
 
-    const handleFocus = () => {
-      performHeartbeatSync();
-    };
-
-    window.addEventListener('focus', handleFocus);
-    window.addEventListener('visibilitychange', handleFocus);
+    // Full access sync handles foreground events.
 
     return () => {
       isCancelled = true;
       clearInterval(intervalId);
-      window.removeEventListener('focus', handleFocus);
-      window.removeEventListener('visibilitychange', handleFocus);
+
     };
   }, [products]);
 
