@@ -5659,11 +5659,12 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     // Only save the explicit rows in this form. Absence from a draft is not deletion authorization.
-    const incomingProductIds = new Set(newLogs.map(nl => nl.productId));
+    const incomingLogScopes = new Set(newLogs.map(nl => JSON.stringify([nl.lineId, nl.productId])));
     try {
       await storage.upsertProductionLogs(newLogs);
     } catch (error) {
-      setFormMessage("⚠️ Chưa lưu được nhật ký trên máy chủ. Giữ nguyên bản nháp để thử lại, không báo thành công.");
+      const detail = error instanceof Error && error.message.includes("không khớp bộ phận") ? ` ${error.message}` : "";
+      setFormMessage("⚠️ Chưa lưu được nhật ký trên máy chủ. Giữ nguyên bản nháp để thử lại." + detail);
       return;
     }
     
@@ -5672,7 +5673,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Chỉ thay thế các log của division hiện tại trong ca này, bảo lưu nguyên vẹn các division khác
       const filtered = prev.filter((log) => {
         if (log.date === formDate && log.shift === formShift) {
-          return !incomingProductIds.has(log.productId);
+          return !incomingLogScopes.has(JSON.stringify([log.lineId, log.productId]));
         }
         return true;
       });

@@ -1118,6 +1118,23 @@ export async function deleteProductionLogsForModel(date: string, shift: string, 
   }
 }
 
+// Kiểm tra danh mục ONLINE trước khi ghi sản lượng. Không cho cache cũ dùng ID
+// máy RO để tạo sản lượng Bếp gas (hoặc ngược lại). Không thay đổi hệ số đã lưu.
+export function productionWriteIdentityError(
+  log: Pick<ProductionLog, 'productId' | 'productGroup' | 'lineId' | 'actualUnits'>,
+  master?: { id: string; group: string },
+): string | null {
+  if (Number(log.actualUnits) <= 0) return null;
+  const correctLine = master?.group === 'MLN' ? 'line-mln-01'
+    : master?.group === 'BG' ? 'line-bg-02'
+    : master?.group === 'RMA' ? 'line-rma-03' : '';
+  if (!master || master.id !== log.productId || !correctLine ||
+      master.group !== log.productGroup || correctLine !== log.lineId) {
+    return `Mã ${log.productId} không khớp bộ phận trong danh mục máy chủ. Tải lại dữ liệu và chọn đúng model trước khi chốt ca.`;
+  }
+  return null;
+}
+
 export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void> {
   if (!logs || logs.length === 0) return;
   const localList = getLocal<ProductionLog[]>(STORAGE_KEYS.PRODUCTION_LOGS, INITIAL_PRODUCTION_LOGS);
@@ -1147,6 +1164,19 @@ export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void>
 
   if (supabase && isSupabaseConfigured) {
     try {
+      const positiveLogs = normalizedLogs.filter(log => Number(log.actualUnits) > 0);
+      if (positiveLogs.length > 0) {
+        const ids = [...new Set(positiveLogs.map(log => log.productId))];
+        // Một truy vấn nhẹ, không thay đổi danh mục hoặc lấy dữ liệu lịch sử ngoài phạm vi.
+        const { data: masterRows, error: masterError } = await supabase
+          .from('products').select('id, group').in('id', ids);
+        if (masterError) throw masterError;
+        const masterMap = new Map((masterRows || []).map(row => [row.id, row]));
+        for (const log of positiveLogs) {
+          const error = productionWriteIdentityError(log, masterMap.get(log.productId));
+          if (error) throw new Error(error);
+        }
+      }
       const rows = normalizedLogs.map((log) => ({
         id: log.id,
         date: log.date,
