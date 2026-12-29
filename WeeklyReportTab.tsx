@@ -142,7 +142,7 @@ export const WeeklyReportTab = ({
                           ))}
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
-                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}{row.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {row.earlyCredit.toLocaleString()} làm trước</div>}</td>
+                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}{row.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {row.earlyCredit.toLocaleString()}</div>}</td>
                           <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
                             {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
                           </td>
@@ -164,7 +164,7 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{weeklyReportData.grandTotal.actual?.toLocaleString()}{weeklyReportData.grandTotal.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {weeklyReportData.grandTotal.earlyCredit.toLocaleString()} làm trước</div>}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{weeklyReportData.grandTotal.actual?.toLocaleString()}{weeklyReportData.grandTotal.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {weeklyReportData.grandTotal.earlyCredit.toLocaleString()}</div>}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -180,7 +180,7 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-700 text-[10px]">+ {Number(weeklyReportData.grandTotal.earlyCreditEq.toFixed(2)).toLocaleString()} làm trước</div>}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-700 text-[10px]">+ {Number(weeklyReportData.grandTotal.earlyCreditEq.toFixed(2)).toLocaleString()}</div>}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -278,7 +278,7 @@ export const WeeklyReportTab = ({
                       </div>
                       <div className="text-center p-3 bg-slate-950/50 rounded-lg border border-slate-800">
                         <span className="block text-[10px] text-slate-500 font-mono uppercase mb-1">TH (Tuần)</span>
-                        <span className="text-xl font-black text-emerald-400 font-mono">{weeklyReportData.grandTotal.actualEq > 0 ? Math.round(weeklyReportData.grandTotal.actualEq).toLocaleString() : "0"}</span>{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-400 text-[10px]">+ {Math.round(weeklyReportData.grandTotal.earlyCreditEq).toLocaleString()} làm trước</div>}
+                        <span className="text-xl font-black text-emerald-400 font-mono">{weeklyReportData.grandTotal.actualEq > 0 ? Math.round(weeklyReportData.grandTotal.actualEq).toLocaleString() : "0"}</span>{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-400 text-[10px]">+ {Math.round(weeklyReportData.grandTotal.earlyCreditEq).toLocaleString()}</div>}
                       </div>
                       <div className="text-center p-3 bg-slate-950/50 rounded-lg border border-slate-800">
                         <span className="block text-[10px] text-slate-500 font-mono uppercase mb-1">Tỉ lệ đáp ứng KH (%)</span>
