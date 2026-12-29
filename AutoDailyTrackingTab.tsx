@@ -1,3 +1,4 @@
+import { auditProductionLogsForReport } from './reportDedupe';
 import { attendancePercent, aggregateAttendance, roundedMetric, metricLabel } from './reportAccuracy';
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { resolveProductRecord } from './remainingCalc';
@@ -464,17 +465,20 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
     formOfficialWorkersRMA,
   ]);
 
-  // Pre-group productionLogs by dateStr for selected month
+  // Reconcile obsolete model IDs for report display only; never mutate source logs.
+  const journalAudit = useMemo(() => auditProductionLogsForReport(productionLogs.filter(log => log.date?.startsWith(yearMonthKey)), products), [productionLogs, products, yearMonthKey]);
+  const relevantDuplicateIssues = journalAudit.duplicates.filter(d => selectedGroup === 'ALL' || (selectedGroup === 'RO' ? d.lineId === 'line-mln-01' : d.lineId !== 'line-mln-01'));
+  // Pre-group reconciled productionLogs by dateStr for selected month
   const logsByDate = useMemo(() => {
     const map = new Map<string, ProductionLog[]>();
-    productionLogs.forEach((log) => {
+    journalAudit.rows.forEach((log) => {
       if (!log.date || !log.date.startsWith(yearMonthKey)) return;
       const list = map.get(log.date);
       if (list) list.push(log);
       else map.set(log.date, [log]);
     });
     return map;
-  }, [productionLogs, yearMonthKey]);
+  }, [journalAudit, yearMonthKey]);
 
   // Pre-group attendanceLogs by dateStr for selected month
   const attendanceByDate = useMemo(() => {
@@ -2237,6 +2241,10 @@ export const AutoDailyTrackingTab: React.FC<AutoDailyTrackingTabProps> = ({
           </div>
         </div>
 
+        {relevantDuplicateIssues.length > 0 && <details className="border-b border-amber-400 bg-amber-50 px-4 py-2 text-amber-950">
+          <summary className="cursor-pointer font-bold text-sm">ĐỐI CHIẾU NHẬT KÝ: {relevantDuplicateIssues.length} dòng trùng mã lịch sử không cộng hai lần vào NSLĐ · giữ nguyên dữ liệu gốc.</summary>
+          <div className="mt-2 text-xs overflow-auto max-h-56"><table className="w-full text-left"><thead><tr><th>Ngày</th><th>Model</th><th>SL trùng</th><th>SPQĐ không cộng</th><th>Nguyên nhân</th></tr></thead><tbody>{relevantDuplicateIssues.map(d=><tr key={d.ignoredId} className="border-t border-amber-200"><td>{d.date}</td><td>{d.model}</td><td>{d.quantity}</td><td>{d.equivalent}</td><td>{d.reason}{d.timingConflict?' — cần đối chiếu giờ gốc':''}</td></tr>)}</tbody></table><p className="mt-1">Chỉ đối chiếu nhật ký thuộc cùng ngày, ca, chuyền, model, loại thành phẩm/mô hình và phạm vi LSX; số KHSX và công giữ nguyên nguồn. Ô chỉnh tay trước đây vẫn được giữ nguyên.</p></div>
+        </details>}
         {/* MATRIX TABLE */}
         <div className="overflow-x-auto bg-white">
           <table className="auto-tracking-table w-full border-collapse text-xs text-slate-900">
