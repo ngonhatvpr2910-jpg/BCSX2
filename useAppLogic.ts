@@ -1,3 +1,5 @@
+import { buildReportDays, summarizeReportDays, reportProductivity } from './reportTotals';
+import { auditProductionLogsForReport } from './reportDedupe';
 import { finiteMetric, readReportConfiguration, restoreReportConfiguration, operationalNsldTarget, reconcileHistoricalSnapshot, type HistoricalConflict } from './reportAccuracy';
 import { calculateWeeklyBalance } from './weeklyBalance';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
@@ -3846,6 +3848,28 @@ const [isScrolled, setIsScrolled] = useState(false);
       totalRevenue,
     };
   }, [formModelItems, formOfficialWorkersRO, formSeasonalWorkersRO, formOfficialWorkersRMA, formSeasonalWorkersRMA, formOfficialWorkersBG, formSeasonalWorkersBG, formSlots, formWorkersCount, formWorkersCountRO, formWorkersCountRMA, formWorkersCountBG, products, monthlyPlan, productionLogsAggIndex, getPrevDayTotals, formDate]);
+  // One read-only reporting snapshot for Dashboard and its charts. Saved shifts always win.
+  const dashboardReportLogs = useMemo(() => auditProductionLogsForReport(productionLogs, products).rows, [productionLogs, products]);
+  const dashboardReportDays = useMemo(() => {
+    let overrides = {};
+    try { overrides = JSON.parse(localStorage.getItem('sunhouse_auto_daily_overrides_v1') || '{}') || {}; } catch {}
+    return buildReportDays(dashboardReportLogs, products, [
+      { date: formDate, shift: formShift, group: 'MLN', actual: formAggregates.totalActualQtyRO, eq: formAggregates.totalEqQtyRO, official: formOfficialCountRO, seasonal: formSeasonalCountRO },
+      { date: formDate, shift: formShift, group: 'BG', actual: formAggregates.totalActualQtyBG, eq: formAggregates.totalEqQtyBG, official: formOfficialCountBG, seasonal: formSeasonalCountBG },
+      { date: formDate, shift: formShift, group: 'RMA', actual: formAggregates.totalActualQtyRMA, eq: formAggregates.totalEqQtyRMA, official: formOfficialCountRMA, seasonal: formSeasonalCountRMA }
+    ], overrides);
+  }, [dashboardReportLogs, products, formDate, formShift, formAggregates, formOfficialCountRO, formSeasonalCountRO, formOfficialCountBG, formSeasonalCountBG, formOfficialCountRMA, formSeasonalCountRMA, activeTab]);
+
+  // Annual KPI is temporarily the whole assembly workshop, as requested.
+  // Preserve the confirmed/locked monthly totals; use the reconciled journal for open months.
+  const dashboardWholeYear2026 = useMemo(() => metrics2026.map(m => {
+    if (m.month <= 9 || m.manualOverride) return m;
+    const scope = summarizeReportDays(dashboardReportDays, 'ALL', `2026-${String(m.month).padStart(2, '0')}`);
+    const mandays = scope.official+scope.seasonal;
+    if (mandays > 0 || scope.eq > 0) return {...m,equivalentProducts:scope.eq,actualProducts:scope.actual,productionMandays:mandays,laborProductivityPercent:mandays>0?reportProductivity(scope):null};
+    return m;
+  }), [metrics2026, dashboardReportDays]);
+
   // --- LOGIC TÍNH TOÁN DỰA TRÊN NHẬT KÝ CA MỚI
   const processedMetrics2026 = useMemo(() => {
     // Clone số liệu 2026 từ biểu đồ đã cập nhật
@@ -3906,76 +3930,11 @@ const [isScrolled, setIsScrolled] = useState(false);
         return { ...m };
       }
 
-      // Get logs for this month
-      const logsForMonth = productionLogs.filter(
-        (log) => log.date.startsWith(`${m.year}-${String(m.month).padStart(2, '0')}`)
-      );
-
-      const isFormMonth = m.year === formYear && m.month === formMonth;
-      const hasLogs = logsForMonth.length > 0;
-
-      if (hasLogs || isFormMonth) {
-        const filteredLogs = hasSavedFormDate
-          ? logsForMonth
-          : logsForMonth.filter((log) => log.date !== formDate);
-
-        let filteredByDivisionLogs = filteredLogs;
-        if (filterDivision !== "ALL") {
-          filteredByDivisionLogs = filteredLogs.filter(log => log.productGroup === filterDivision);
-        }
-
-        const eqQty = filteredByDivisionLogs.reduce((acc, curr) => acc + (curr.equivalentProducts || 0), 0);
-        const actualQty = filteredByDivisionLogs.reduce((acc, curr) => acc + (curr.actualUnits || 0), 0);
-        
-        // Sum unique shift workers
-        const uniqueShiftWorkersMap: { [key: string]: number } = {};
-        filteredByDivisionLogs.forEach((log) => {
-          const key = `${log.date}_${log.shift}_${log.lineId}`;
-          uniqueShiftWorkersMap[key] = Math.max(uniqueShiftWorkersMap[key] || 0, log.workersCount || 0);
-        });
-        const workdays = Object.values(uniqueShiftWorkersMap).reduce((acc, val) => acc + (val || 0), 0);
-
-        let addedEqQty = eqQty;
-        let addedActualQty = actualQty;
-        let addedWorkdays = workdays;
-
-        if (isFormMonth && !hasSavedFormDate) {
-          if (filterDivision === "ALL") {
-            addedEqQty += formAggregates.totalEqQty;
-            addedActualQty += formAggregates.totalActualQty;
-            addedWorkdays += formWorkersCount;
-          } else if (filterDivision === "MLN") {
-            addedEqQty += formAggregates.totalEqQtyRO;
-            addedActualQty += formAggregates.totalActualQtyRO;
-            addedWorkdays += formWorkersCountRO;
-          } else if (filterDivision === "BG") {
-            addedEqQty += formAggregates.totalEqQtyBG;
-            addedActualQty += formAggregates.totalActualQtyBG;
-            addedWorkdays += formWorkersCountBG;
-          } else if (filterDivision === "RMA") {
-            addedEqQty += formAggregates.totalEqQtyRMA;
-            addedActualQty += formAggregates.totalActualQtyRMA;
-            addedWorkdays += formWorkersCountRMA;
-          }
-        }
-
-        if (addedEqQty > 0 || addedActualQty > 0 || addedWorkdays > 0) {
-          const finalEq = addedEqQty;
-          const finalActual = addedActualQty;
-          const finalMandays = addedWorkdays;
-
-          const calculatedProductivity = (finalMandays > 0 && !Number.isNaN(Number(finalEq)) && !Number.isNaN(Number(finalMandays)))
-            ? Number(((finalEq / finalMandays) / INDUSTRIAL_STANDARDS.standardQtyPerManday * 100).toFixed(2))
-            : (filterDivision === "ALL" ? m.laborProductivityPercent : null);
-
-          return {
-            ...m,
-            equivalentProducts: finalEq,
-            actualProducts: finalActual,
-            productionMandays: finalMandays,
-            laborProductivityPercent: calculatedProductivity,
-          };
-        }
+      const prefix = `${m.year}-${String(m.month).padStart(2, '0')}`;
+      const report = summarizeReportDays(dashboardReportDays, filterDivision, prefix);
+      const mandays = report.official + report.seasonal;
+      if (report.eq > 0 || report.actual > 0 || mandays > 0) {
+        return { ...m, equivalentProducts: report.eq, actualProducts: report.actual, productionMandays: mandays, laborProductivityPercent: mandays > 0 ? reportProductivity(report) : null };
       } else {
 
         // Fallback to daily reports if available for this month (e.g. June 2026)
@@ -4035,7 +3994,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     processedMetrics2026Ref.current = updated;
     return updated;
-  }, [metrics2026, productionLogs, formDate, formAggregates, formWorkersCount, formWorkersCountRO, formWorkersCountBG, filterDivision, assemblyDailyReports, gasDailyReports]);
+  }, [metrics2026, dashboardReportDays, filterDivision, assemblyDailyReports, gasDailyReports]);
 
   // Lọc/chia tỉ lệ dữ liệu tĩnh dựa trên bộ lọc
   const displayWeeklyAttendance = useMemo(() => {
@@ -4564,45 +4523,11 @@ const [isScrolled, setIsScrolled] = useState(false);
       return { totalCong, totalOutput };
     };
 
-    // Chuẩn bị dữ liệu từ logs (từ tháng 7/2026 trở đi) cho các tính toán daily và weekly
-    const logsByDate: { [key: string]: { totalEq: number, mandays: number } } = {};
-    const filteredLogs = filterDivision === "ALL" ? productionLogs : productionLogs.filter(l => l.productGroup === filterDivision);
-    const workersByDateShiftLine: { [key: string]: number } = {};
-    
-    filteredLogs.forEach(log => {
-      if (!log.date.startsWith(selectedYear)) return;
-      
-      // Bỏ qua bản ghi của ca hiện tại đang nhập trong form để tính toán live preview từ formAggregates
-      if (log.date === formDate && log.shift === formShift) return;
-
-      if (!logsByDate[log.date]) logsByDate[log.date] = { totalEq: 0, mandays: 0 };
-      logsByDate[log.date].totalEq += log.equivalentProducts;
-      
-      const shiftKey = `${log.date}_${log.shift}_${log.lineId}`;
-      workersByDateShiftLine[shiftKey] = Math.max(workersByDateShiftLine[shiftKey] || 0, log.workersCount);
-    });
-    
-    Object.entries(workersByDateShiftLine).forEach(([key, workers]) => {
-      const date = key.split('_')[0];
-      if (logsByDate[date]) logsByDate[date].mandays += workers;
-    });
-
-    // Luôn cộng dồn dữ liệu từ form hiện tại vào ngày tương ứng để Dashboard cập nhật 100% Realtime (Request 7, 8, 9)
-    if (formDate && formDate.startsWith(selectedYear)) {
-      if (!logsByDate[formDate]) logsByDate[formDate] = { totalEq: 0, mandays: 0 };
-      if (filterDivision === "ALL") {
-        logsByDate[formDate].totalEq += formAggregates.totalEqQty;
-        logsByDate[formDate].mandays += formWorkersCount;
-      } else if (filterDivision === "MLN") {
-        logsByDate[formDate].totalEq += formAggregates.totalEqQtyRO;
-        logsByDate[formDate].mandays += formWorkersCountRO;
-      } else if (filterDivision === "BG") {
-        logsByDate[formDate].totalEq += formAggregates.totalEqQtyBG;
-        logsByDate[formDate].mandays += formWorkersCountBG;
-      } else if (filterDivision === "RMA") {
-        logsByDate[formDate].totalEq += formAggregates.totalEqQtyRMA;
-        logsByDate[formDate].mandays += formWorkersCountRMA;
-      }
+    const logsByDate: Record<string, { totalEq:number; mandays:number }> = {};
+    for (const [date, groups] of dashboardReportDays) {
+      if (!date.startsWith(String(selectedYear))) continue;
+      const value = groups[filterDivision];
+      logsByDate[date] = { totalEq: value.eq, mandays: value.official + value.seasonal };
     }
 
     if (laborViewMode === "daily") {
@@ -4683,11 +4608,11 @@ const [isScrolled, setIsScrolled] = useState(false);
     }
 
     if (laborViewMode === "monthly") {
-      return displayMetrics.filter(m => m.laborProductivityPercent !== null).map(m => {
+      return (selectedYear===2026?processedMetrics2026:displayMetrics).filter(m => m.laborProductivityPercent !== null).map(m => {
         let value = m.laborProductivityPercent || 0;
         
         // Bắt đầu từ tháng 7/2026, lấy dữ liệu riêng theo nhật ký ca (productionLogs)
-        if (m.year === 2026 && m.month >= 7) {
+        if (m.year === 2026 && m.month >= 10 && !m.manualOverride) {
           const monthPrefix = `${m.year}-${String(m.month).padStart(2, '0')}`;
           let totalEq = 0;
           let totalMandays = 0;
@@ -4754,7 +4679,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     };
 
     const getYearlyValue2026 = () => {
-      const activeMonths = processedMetrics2026.filter((m) => m.laborProductivityPercent !== null && m.month <= currentMonthNum);
+      const activeMonths = dashboardWholeYear2026.filter((m) => m.laborProductivityPercent !== null && m.month <= currentMonthNum);
       if (activeMonths.length === 0) return 0;
       
       let totalEq = 0;
@@ -4771,10 +4696,10 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     return [
       { name: `Năm 2025 (đến T${currentMonthNum})`, value: getYearlyValue2025() },
-      { name: `Năm 2026 (đến T${currentMonthNum})`, value: getYearlyValue2026() }
+      { name: `Năm 2026 - Toàn PXLR (đến T${currentMonthNum})`, value: getYearlyValue2026() }
     ];
     
-  }, [assemblyDailyReports, gasDailyReports, laborViewMode, filterDivision, displayMetrics, productionLogs, formDate, formAggregates, formWorkersCount, formWorkersCountRO, formWorkersCountBG, selectedYear, metrics2025, processedMetrics2026]);
+  }, [assemblyDailyReports, gasDailyReports, laborViewMode, filterDivision, displayMetrics, dashboardReportDays, formDate, selectedYear, metrics2025, processedMetrics2026, dashboardWholeYear2026]);
 
   const totalMonthlyPlanUnits = useMemo(() => {
     const year = selectedYear.toString();
@@ -4977,101 +4902,22 @@ const [isScrolled, setIsScrolled] = useState(false);
 
   // Thống kê tóm tắt đầu não
   const kpis = useMemo(() => {
-    // Sử dụng displayMetrics vì nó đã lọc chuẩn xác theo filterDivision
-    const metricsToUse = displayMetrics;
-
-    // Sử dụng tháng và năm từ filter (selectedYear, selectedMonth)
+    const metricsToUse = selectedYear === 2026 ? dashboardWholeYear2026 : metrics2025;
     const monthPrefix = `${selectedYear}-${String(selectedMonth).padStart(2, '0')}`;
-    const formDateParts = formDate.split("-");
-    const formYear = parseInt(formDateParts[0]);
-    const formMonth = parseInt(formDateParts[1]);
-    
-    // Nếu tháng đang xem là tháng của form hiện tại, và form chưa được lưu, thì sẽ tính thêm data preview
-    const isFormMonth = (formYear === selectedYear && formMonth === selectedMonth);
     const hasSavedFormDate = productionLogs.some(log => log.date === formDate);
-
-    const logsForMonth = productionLogs.filter(
-      (log) => log.date.startsWith(monthPrefix) && (filterDivision === "ALL" || log.productGroup === filterDivision)
-    );
-    
-    // Luôn lọc bỏ bản ghi của ca hiện tại từ dữ liệu đã lưu để thay thế bằng dữ liệu LIVE từ form
-    const filteredLogs = logsForMonth.filter((log) => log.date !== formDate || log.shift !== formShift);
-
-    // Split Eq Prod into two: for display in Card 2 vs for calculation in Card 4/4.5
-    let totalEqProd_display = 0;
-    let totalEqProd_productivity = 0;
-    let totalActualUnitsMonth_display = 0;
-
-    filteredLogs.forEach(log => {
-      const isRMA = log.productGroup === "RMA";
-      
-      // Always add to productivity base
-      totalEqProd_productivity += log.equivalentProducts;
-      
-      // Conditional add to display totals
-      if (!(filterDivision === "ALL" && isRMA)) {
-        totalEqProd_display += log.equivalentProducts;
-        totalActualUnitsMonth_display += log.actualUnits;
-      }
-    });
-    
-    // Group workers to avoid double counting across different models on the same day/shift/line
-    const uniqueShiftMap: { [key: string]: { workers: number, official: number, seasonal: number } } = {};
-    filteredLogs.forEach((log) => {
-      const key = `${log.date}_${log.shift}_${log.lineId}`;
-      const official = log.officialWorkers !== undefined ? log.officialWorkers : log.workersCount;
-      const seasonal = log.seasonalWorkers !== undefined ? log.seasonalWorkers : 0;
-      
-      if (!uniqueShiftMap[key] || log.workersCount > uniqueShiftMap[key].workers) {
-        uniqueShiftMap[key] = {
-          workers: log.workersCount,
-          official,
-          seasonal
-        };
-      }
-    });
-
-    let totalMandaysMonth = Object.values(uniqueShiftMap).reduce((acc, val) => acc + val.workers, 0);
-    let totalOfficialMonth = Object.values(uniqueShiftMap).reduce((acc, val) => acc + val.official, 0);
-    let totalSeasonalMonth = Object.values(uniqueShiftMap).reduce((acc, val) => acc + val.seasonal, 0);
-
-    // If formDate month matches, add active form values for 100% Realtime sync
-    if (isFormMonth) {
-      if (filterDivision === "ALL") {
-        // For Display (Card 2) - Exclude RMA
-        totalEqProd_display += (formAggregates.totalEqQtyRO + formAggregates.totalEqQtyBG);
-        totalActualUnitsMonth_display += (formAggregates.totalActualQtyRO + formAggregates.totalActualQtyBG);
-        
-        // For Productivity (Card 4/4.5) - Include All
-        totalEqProd_productivity += formAggregates.totalEqQty;
-        
-        // Workers (Card 5) - Include All
-        totalMandaysMonth += formWorkersCount;
-        totalOfficialMonth += formOfficialCountRO + formOfficialCountBG + formOfficialCountRMA;
-        totalSeasonalMonth += formSeasonalCountRO + formSeasonalCountBG + formSeasonalCountRMA;
-      } else if (filterDivision === "MLN") {
-        totalEqProd_display += formAggregates.totalEqQtyRO;
-        totalEqProd_productivity += formAggregates.totalEqQtyRO;
-        totalActualUnitsMonth_display += formAggregates.totalActualQtyRO;
-        totalMandaysMonth += formWorkersCountRO;
-        totalOfficialMonth += formOfficialCountRO;
-        totalSeasonalMonth += formSeasonalCountRO;
-      } else if (filterDivision === "BG") {
-        totalEqProd_display += formAggregates.totalEqQtyBG;
-        totalEqProd_productivity += formAggregates.totalEqQtyBG;
-        totalActualUnitsMonth_display += formAggregates.totalActualQtyBG;
-        totalMandaysMonth += formWorkersCountBG;
-        totalOfficialMonth += formOfficialCountBG;
-        totalSeasonalMonth += formSeasonalCountBG;
-      } else if (filterDivision === "RMA") {
-        totalEqProd_display += formAggregates.totalEqQtyRMA;
-        totalEqProd_productivity += formAggregates.totalEqQtyRMA;
-        totalActualUnitsMonth_display += formAggregates.totalActualQtyRMA;
-        totalMandaysMonth += formWorkersCountRMA;
-        totalOfficialMonth += formOfficialCountRMA;
-        totalSeasonalMonth += formSeasonalCountRMA;
-      }
-    }
+    const isFormMonth = formDate.startsWith(monthPrefix);
+    const scope = summarizeReportDays(dashboardReportDays, filterDivision, monthPrefix);
+    const finished = filterDivision === "ALL"
+      ? { eq: summarizeReportDays(dashboardReportDays, 'MLN', monthPrefix).eq + summarizeReportDays(dashboardReportDays, 'BG', monthPrefix).eq,
+          actual: summarizeReportDays(dashboardReportDays, 'MLN', monthPrefix).actual + summarizeReportDays(dashboardReportDays, 'BG', monthPrefix).actual }
+      : scope;
+    const totalEqProd_display = finished.eq;
+    const totalActualUnitsMonth_display = finished.actual;
+    const totalEqProd_productivity = scope.eq;
+    const totalOfficialMonth = scope.official;
+    const totalSeasonalMonth = scope.seasonal;
+    const totalMandaysMonth = totalOfficialMonth + totalSeasonalMonth;
+    const filteredLogs = dashboardReportLogs.filter(log => log.date.startsWith(monthPrefix) && (filterDivision === "ALL" || log.productGroup === filterDivision));
 
     // Tổng sản lượng quy đổi cả năm (phát sinh)
     const totalEqProducts = metricsToUse
@@ -5101,7 +4947,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     const plannedRevenue = Object.entries(monthlyPlan).reduce((acc: number, [ym, productsInMonth]) => {
       // Only count for current month
       const [fYear, fMonth] = formDate.split("-");
-      if (ym !== `${fYear}-${fMonth}`) return acc;
+      if (ym !== monthPrefix) return acc;
 
       return acc + Object.entries(productsInMonth).reduce((acc2: number, [prodId, days]) => {
         const basePlanId = prodId.split('::SCOPE:')[0];
@@ -5136,7 +4982,7 @@ const [isScrolled, setIsScrolled] = useState(false);
 
     // Add active form revenue if not saved yet
     let finalActualRevenue = actualRevenue;
-    if (!hasSavedFormDate) {
+    if (isFormMonth && !hasSavedFormDate) {
       formModelItems.forEach(item => {
         const prod = resolveProductRecord(item, products);
         if (!prod || prod.price === undefined) return;
@@ -5155,36 +5001,11 @@ const [isScrolled, setIsScrolled] = useState(false);
     const monthTarget = operationalNsldTarget(selectedMonth, filterDivision);
     const yearTarget = 110;
 
-    // Combined BG + RMA metrics for DCRMA Dashboard
-    let combinedBgRmaEq = 0;
-    let combinedBgRmaMandays = 0;
-    
-    const logsBgRma = productionLogs.filter(log => 
-      log.date.startsWith(monthPrefix) && (log.productGroup === "BG" || log.productGroup === "RMA")
-    );
-    const filteredLogsBgRma = hasSavedFormDate
-      ? logsBgRma
-      : logsBgRma.filter(log => log.date !== formDate);
-      
-    combinedBgRmaEq = filteredLogsBgRma.reduce((sum, log) => sum + log.equivalentProducts, 0);
-    
-    const uniqueShiftMapBgRma: { [key: string]: number } = {};
-    filteredLogsBgRma.forEach(log => {
-      const key = `${log.date}_${log.shift}_${log.lineId}`;
-      if (!uniqueShiftMapBgRma[key] || log.workersCount > uniqueShiftMapBgRma[key]) {
-        uniqueShiftMapBgRma[key] = log.workersCount;
-      }
-    });
-    combinedBgRmaMandays = Object.values(uniqueShiftMapBgRma).reduce((acc, v) => acc + v, 0);
-    
-    if (!hasSavedFormDate) {
-      combinedBgRmaEq += (formAggregates.totalEqQtyBG + formAggregates.totalEqQtyRMA);
-      combinedBgRmaMandays += (formWorkersCountBG + formWorkersCountRMA);
-    }
-    
-    const combinedBgRmaLp = combinedBgRmaMandays > 0 
-      ? Number(((combinedBgRmaEq / combinedBgRmaMandays / 9.03) * 100).toFixed(1))
-      : 0;
+    const bgScope = summarizeReportDays(dashboardReportDays, 'BG', monthPrefix);
+    const rmaScope = summarizeReportDays(dashboardReportDays, 'RMA', monthPrefix);
+    const combinedBgRmaEq = bgScope.eq + rmaScope.eq;
+    const combinedBgRmaMandays = bgScope.official + bgScope.seasonal + rmaScope.official + rmaScope.seasonal;
+    const combinedBgRmaLp = combinedBgRmaMandays > 0 ? Number((combinedBgRmaEq / combinedBgRmaMandays / 9.03 * 100).toFixed(1)) : 0;
 
     return {
       totalEqProducts,
@@ -5195,7 +5016,9 @@ const [isScrolled, setIsScrolled] = useState(false);
       currentJulyMandays: Math.round(totalMandaysMonth) || 0,
       currentJulyOfficial: Math.round(totalOfficialMonth) || 0,
       currentJulySeasonal: Math.round(totalSeasonalMonth) || 0,
-      currentJulyProductivity: Number(((totalEqProd_productivity / (totalMandaysMonth || 1) / INDUSTRIAL_STANDARDS.standardQtyPerManday) * 100).toFixed(2)) || 0,
+      currentJulyProductivity: reportProductivity(scope),
+      annualCoverage: filledMetrics.map(m=>m.month),
+      annualScope: "TOÀN PXLR",
       currentJulyCompletionRate: totalMonthlyPlanUnits.total > 0 ? Number(((totalEqProd_display / totalMonthlyPlanUnits.total) * 100).toFixed(1)) || 0 : 0,
       plannedRevenue,
       actualRevenue: finalActualRevenue,
@@ -5205,66 +5028,21 @@ const [isScrolled, setIsScrolled] = useState(false);
       combinedBgRmaEq,
       combinedBgRmaMandays
     };
-  }, [selectedYear, processedMetrics2026, metrics2025, filterDivision, productionLogs, monthlyPlan, products, formDate, formAggregates, formWorkersCount, totalMonthlyPlanUnits, formOfficialCountRO, formOfficialCountBG, formSeasonalCountRO, formSeasonalCountBG, formWorkersCountRO, formWorkersCountBG, formModelItems]);
+  }, [selectedYear, dashboardReportDays, dashboardReportLogs, dashboardWholeYear2026, processedMetrics2026, metrics2025, filterDivision, productionLogs, monthlyPlan, products, formDate, formAggregates, formWorkersCount, totalMonthlyPlanUnits, formOfficialCountRO, formOfficialCountBG, formSeasonalCountRO, formSeasonalCountBG, formWorkersCountRO, formWorkersCountBG, formModelItems]);
 
-  const monthlyComparisonChartData = useMemo(() => {
-    return Array.from({ length: 12 }, (_, i) => {
-      const monthIndex = i + 1;
-      const monthPrefix = `${selectedYear}-${String(monthIndex).padStart(2, '0')}`;
-      const isFormMonth = formDate.startsWith(monthPrefix);
-      const hasSavedFormDate = productionLogs.some(log => log.date === formDate);
-
-      const logsForMonth = productionLogs.filter(
-        (log) => log.date.startsWith(monthPrefix) && (filterDivision === "ALL" || log.productGroup === filterDivision)
-      );
-      
-      const filteredLogs = (isFormMonth && !hasSavedFormDate)
-        ? logsForMonth.filter((log) => log.date !== formDate)
-        : logsForMonth;
-
-      let totalEqProd = 0;
-      filteredLogs.forEach(log => {
-        totalEqProd += log.equivalentProducts || 0;
-      });
-
-      const uniqueShiftMap: { [key: string]: number } = {};
-      filteredLogs.forEach((log) => {
-        const key = `${log.date}_${log.shift}_${log.lineId}`;
-        if (!uniqueShiftMap[key] || log.workersCount > uniqueShiftMap[key]) {
-          uniqueShiftMap[key] = log.workersCount;
-        }
-      });
-
-      let totalMandays = Object.values(uniqueShiftMap).reduce((acc, val) => acc + val, 0);
-
-      if (isFormMonth && !hasSavedFormDate) {
-        if (filterDivision === "ALL") {
-          totalEqProd += formAggregates.totalEqQty;
-          totalMandays += formWorkersCount;
-        } else if (filterDivision === "MLN") {
-          totalEqProd += formAggregates.totalEqQtyRO;
-          totalMandays += formWorkersCountRO;
-        } else if (filterDivision === "BG") {
-          totalEqProd += formAggregates.totalEqQtyBG;
-          totalMandays += formWorkersCountBG;
-        } else if (filterDivision === "RMA") {
-          totalEqProd += formAggregates.totalEqQtyRMA;
-          totalMandays += formWorkersCountRMA;
-        }
-      }
-
-      const prod = totalMandays > 0 ? Number(((totalEqProd / totalMandays / 9.03) * 100).toFixed(2)) : 0;
-      
-      return {
-        month: `Tháng ${monthIndex}`,
-        productivity: prod,
-      };
-    });
-  }, [selectedYear, filterDivision, productionLogs, formDate, formAggregates, formWorkersCount, formWorkersCountRO, formWorkersCountBG, formWorkersCountRMA]);
+  const monthlyComparisonChartData = useMemo(() => Array.from({length:12}, (_,i)=>{
+    const month = i+1;
+    const scope = summarizeReportDays(dashboardReportDays,filterDivision,`${selectedYear}-${String(month).padStart(2,'0')}`);
+    const historical = (selectedYear===2026 ? processedMetrics2026 : metrics2025).find(m=>m.month===month);
+    return {month:`Tháng ${month}`,productivity:historical?.laborProductivityPercent ?? reportProductivity(scope)};
+  }), [selectedYear, filterDivision, dashboardReportDays, processedMetrics2026, metrics2025]);
 
   const dailyChartData = useMemo(() => {
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const targetMonthStr = months[selectedMonth - 1];
+    const prefix = `${selectedYear}-${String(selectedMonth).padStart(2,'0')}`;
+    const current = [...dashboardReportDays].filter(([date])=>date.startsWith(prefix)).sort(([a],[b])=>a.localeCompare(b));
+    if(current.length && selectedYear===2026 && selectedMonth>=10) return current.map(([date,groups])=>({date:date.slice(-2)+'-'+targetMonthStr,nsld:reportProductivity(groups[filterDivision]),output:groups[filterDivision].eq}));
     return combinedDailyReports
       .filter(r => r.date.endsWith(`-${targetMonthStr}`))
       .map(r => ({
@@ -5272,12 +5050,21 @@ const [isScrolled, setIsScrolled] = useState(false);
         nsld: r.combinedNsld,
         output: r.totalOutput
       }));
-  }, [combinedDailyReports, selectedMonth]);
+  }, [combinedDailyReports, selectedMonth, selectedYear, filterDivision, dashboardReportDays]);
 
   const weeklyChartData = useMemo(() => {
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const targetMonthStr = months[selectedMonth - 1];
     
+    const prefix = `${selectedYear}-${String(selectedMonth).padStart(2,'0')}`;
+    const current = [...dashboardReportDays].filter(([date])=>date.startsWith(prefix));
+    if(current.length && selectedYear===2026 && selectedMonth>=10){
+      return getYearWeeks(selectedYear).map(w=>{
+        const values=current.filter(([date])=>w.days.some(d=>d.dateStr===date)).map(([,groups])=>groups[filterDivision]);
+        const eq=values.reduce((n,v)=>n+v.eq,0),official=values.reduce((n,v)=>n+v.official,0),seasonal=values.reduce((n,v)=>n+v.seasonal,0);
+        return {week:`W${w.id}`,nsld:reportProductivity({actual:0,eq,official,seasonal}),output:eq,hasData:values.length>0};
+      }).filter(w=>w.hasData);
+    }
     // Group combinedDailyReports into chunks of 7 days
     const weeks: any[] = [];
     const filteredReports = combinedDailyReports.filter(r => r.date.endsWith(`-${targetMonthStr}`));
@@ -5294,25 +5081,15 @@ const [isScrolled, setIsScrolled] = useState(false);
       });
     }
     return weeks;
-  }, [combinedDailyReports, selectedMonth]);
+  }, [combinedDailyReports, selectedMonth, selectedYear, filterDivision, dashboardReportDays]);
 
   const yearlyChartData = useMemo(() => {
-    const applyFilter = (m: MonthlyMetric) => {
-      return filterDivision === "ALL" ? finiteMetric(m.laborProductivityPercent) : null;
+    const weighted = (metrics:MonthlyMetric[]) => {
+      const valid=metrics.filter(m=>m.productionMandays!=null && m.productionMandays>0 && m.equivalentProducts!=null);
+      return reportProductivity({actual:0,eq:valid.reduce((a,m)=>a+(m.equivalentProducts||0),0),official:valid.reduce((a,m)=>a+(m.productionMandays||0),0),seasonal:0});
     };
-    
-    // Average productivity for 2025 vs 2026
-    const valid2025 = metrics2025.filter(m => m.laborProductivityPercent !== null);
-    const valid2026 = processedMetrics2026.filter(m => m.laborProductivityPercent !== null);
-
-    const avg2025 = valid2025.length > 0 ? valid2025.reduce((sum, m) => sum + (applyFilter(m) || 0), 0) / valid2025.length : 0;
-    const avg2026 = valid2026.length > 0 ? valid2026.reduce((sum, m) => sum + (m.laborProductivityPercent || 0), 0) / valid2026.length : 0;
-
-    return [
-      { year: "2025", productivity: Number(avg2025.toFixed(2)) },
-      { year: "2026", productivity: Number(avg2026.toFixed(2)) }
-    ];
-  }, [metrics2025, processedMetrics2026, filterDivision]);
+    return [{year:"2025",productivity:filterDivision==="ALL"?weighted(metrics2025):null},{year:"2026 - Toàn PXLR",productivity:weighted(dashboardWholeYear2026)}];
+  }, [metrics2025, dashboardWholeYear2026, filterDivision]);
 
   // So sánh NSLĐ thực tế với Năm 2025 và chỉ tiêu đặt ra
   const simulatedHistoryMetrics = useMemo(() => {

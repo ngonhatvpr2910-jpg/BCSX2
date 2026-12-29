@@ -307,7 +307,7 @@ export const DashboardTab = ({
                 <div id="card-efficiency" className="bg-slate-900/30 p-4 rounded-xl border border-slate-800/60 hover:border-slate-700/80 transition relative overflow-hidden group">
                   <div className="absolute top-0 right-0 w-24 h-24 bg-amber-600/5 rounded-full blur-xl group-hover:bg-amber-600/10 transition-all"></div>
                   <div className="flex items-center justify-between mb-2">
-                    <span className="text-sm text-amber-400 font-black uppercase tracking-wider">NSLĐ LŨY KẾ CẢ NĂM ({filterDivision === "ALL" ? "PHÂN XƯỞNG" : filterDivision})</span>
+                    <span className="text-sm text-amber-400 font-black uppercase tracking-wider">NSLĐ {kpis.annualCoverage?.length < selectedMonth ? "LŨY KẾ CÁC THÁNG CÓ DỮ LIỆU" : "LŨY KẾ CẢ NĂM"} ({kpis.annualScope || "TOÀN PXLR"})</span>
                     <Award className="w-4 h-4 text-amber-400" />
                   </div>
                   <div className="flex items-baseline gap-1.5">
@@ -317,14 +317,14 @@ export const DashboardTab = ({
                     <span className="text-xs text-slate-500 font-mono">/ mục tiêu {Number.isNaN(Number(kpis.yearTarget)) ? "110" : kpis.yearTarget}%</span>
                   </div>
                   <div className="mt-1 text-[10px] text-slate-500 font-mono italic">
-                    Công thức: (Σ Sản phẩm Quy đổi / Σ Ngày công / 9.03) * 100 (Lũy kế)
+                    Công thức: (Σ Sản phẩm Quy đổi / Σ Ngày công / 9.03) * 100 (Lũy kế toàn PXLR)
                   </div>
                   <div className="mt-2 text-xs flex items-center justify-between text-slate-400">
-                    <span>Trạng thái năm {selectedYear}</span>
+                    <span>{kpis.annualCoverage?.length < selectedMonth ? `Có số liệu: T${kpis.annualCoverage.join(", T") || "–"}; chưa đủ dữ liệu cả năm` : `Trạng thái năm ${selectedYear}`}</span>
                     <span className={`font-semibold font-mono text-[10px] uppercase border px-1.5 py-0.2 rounded ${
                       kpis.avgLaborProductivity >= (Number.isNaN(Number(kpis.yearTarget)) ? 110 : kpis.yearTarget) ? "text-emerald-400 bg-emerald-950 border-emerald-800" : "text-amber-400 bg-amber-950 border-amber-800"
                     }`}>
-                      {kpis.avgLaborProductivity >= (Number.isNaN(Number(kpis.yearTarget)) ? 110 : kpis.yearTarget) ? "ĐẠT MỤC TIÊU" : "TIỆM CẬN MỤC TIÊU"}
+                      {kpis.annualCoverage?.length < selectedMonth ? "CHƯA ĐỦ DỮ LIỆU" : kpis.avgLaborProductivity >= (Number.isNaN(Number(kpis.yearTarget)) ? 110 : kpis.yearTarget) ? "ĐẠT MỤC TIÊU" : "TIỆM CẬN MỤC TIÊU"}
                     </span>
                   </div>
                 </div>
