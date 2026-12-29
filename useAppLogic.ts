@@ -4360,6 +4360,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       carryOverPlan: rows.reduce((sum: number, r) => sum + r.carryOverPlan, 0),
       earlyCredit: rows.reduce((sum: number, r) => sum + r.earlyCredit, 0),
       earlyCreditEq: rows.reduce((sum: number, r) => sum + r.earlyCreditEq, 0),
+      carryBalance: rows.reduce((sum: number, r) => sum + r.earlyCredit - r.carryOverPlan, 0),
+      carryBalanceEq: Number(rows.reduce((sum: number, r) => sum + r.earlyCreditEq - r.carryOverPlanEq, 0).toFixed(2)),
       plan: rows.reduce((sum: number, r) => sum + r.totalPlan, 0),
       actual: rows.reduce((sum: number, r) => sum + r.totalActual, 0),
       planEq: rows.reduce((sum: number, r) => sum + r.totalPlanEq, 0),
@@ -4403,9 +4405,9 @@ const [isScrolled, setIsScrolled] = useState(false);
       row["KHSX gốc tuần"] = r.basePlan;
       row["KHSX dồn tuần trước"] = r.carryOverPlan;
       row["Tổng KHSX tuần"] = r.totalPlan;
-      row["Tổng thực tế tuần"] = r.totalActual;
-      row["Làm trước (số dư theo model)"] = r.earlyCredit;
-      row["Chênh lệch"] = r.diff;
+      row["Tổng thực hiện tuần"] = r.totalActual;
+      row["Vượt / chậm KH chuyển tuần"] = r.earlyCredit - r.carryOverPlan;
+      row["Chênh lệch tuần"] = r.diff;
       
       return row;
     });

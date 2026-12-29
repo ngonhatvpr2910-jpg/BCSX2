@@ -21,6 +21,11 @@ export const WeeklyReportTab = ({
   filterDivision,
   syncStatus
 }: any) => {
+  const formatCarry = (value: number) => {
+    const signed = Number((value || 0).toFixed(2));
+    return signed > 0 ? `+ ${signed.toLocaleString()}` : signed < 0 ? `− ${Math.abs(signed).toLocaleString()}` : "0";
+  };
+  const carryClass = (value: number) => value > 0 ? "!text-emerald-700" : value < 0 ? "!text-rose-600" : "text-slate-500";
   return (
     <motion.div
               key="weekly-report"
@@ -105,7 +110,7 @@ export const WeeklyReportTab = ({
                           );
                         })}
                         
-                        <th colSpan={3} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX</th>
+                        <th colSpan={4} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX</th>
                       </tr>
                       {/* Sub-Header Row */}
                       <tr className="bg-slate-50 text-black border-b border-slate-200">
@@ -116,8 +121,9 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
-                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực tế tuần<br/><span className="text-amber-700">+ Làm trước (theo model)</span></th>
-                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch</th>
+                        <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực hiện tuần</th>
+                        <th title="Số làm trước được chuyển sang tuần này (+) hoặc số chưa hoàn thành từ tuần trước (−), theo từng model. Không phải sản lượng thực tế trong tuần." className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] font-bold text-amber-800 min-w-[104px]">Vượt / chậm KH<br/>chuyển tuần</th>
+                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch tuần</th>
                       </tr>
                     </thead>
                     
@@ -142,7 +148,8 @@ export const WeeklyReportTab = ({
                           ))}
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
-                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}{row.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {row.earlyCredit.toLocaleString()}</div>}</td>
+                          <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
+                          <td className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-black bg-slate-50 ${carryClass(row.earlyCredit - row.carryOverPlan)}`}>{formatCarry(row.earlyCredit - row.carryOverPlan)}</td>
                           <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
                             {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
                           </td>
@@ -164,7 +171,8 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{weeklyReportData.grandTotal.actual?.toLocaleString()}{weeklyReportData.grandTotal.earlyCredit > 0 && <div className="text-amber-700 text-[10px]">+ {weeklyReportData.grandTotal.earlyCredit.toLocaleString()}</div>}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(weeklyReportData.grandTotal.actual || 0).toLocaleString()}</td>
+                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${carryClass(weeklyReportData.grandTotal.carryBalance)}`}>{formatCarry(weeklyReportData.grandTotal.carryBalance)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -180,7 +188,8 @@ export const WeeklyReportTab = ({
                           </React.Fragment>
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-700 text-[10px]">+ {Number(weeklyReportData.grandTotal.earlyCreditEq.toFixed(2)).toLocaleString()}</div>}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
+                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${carryClass(weeklyReportData.grandTotal.carryBalanceEq)}`}>{formatCarry(weeklyReportData.grandTotal.carryBalanceEq)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -197,6 +206,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">-</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">{weeklyReportData.grandTotal.workers ? Number(weeklyReportData.grandTotal.workers.toFixed(2)).toLocaleString() : "-"}</td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">-</td>
                       </tr>
 
@@ -225,6 +235,7 @@ export const WeeklyReportTab = ({
                             return avgDots > 0 ? avgDots.toFixed(2) : "-";
                           })()}
                         </td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">-</td>
                       </tr>
 
@@ -254,6 +265,7 @@ export const WeeklyReportTab = ({
                             return avgDots > 0 ? `${avgPercent.toFixed(1)}%` : "-";
                           })()}
                         </td>
+                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
                       </tr>
                     </tfoot>
