@@ -1,5 +1,5 @@
 import { YAXIS_DOMAIN, getProductModelCode, isSameProduct, isMockupProductInfo, deduplicateFormModelItems, deduplicateProductDefinitions, EXCEL_STANDARD_SLOTS, getModelSlotActual, calculateModelTotalActual, canonicalizeHourlyActuals, deduplicateAndSortSlots } from "./appUtils";
-import { calculateRowRemaining, getDraftItemActualUnits, getProductIdentityKey, resolveProductRecord } from "./remainingCalc";
+import { getDraftItemActualUnits, getProductIdentityKey, resolveProductRecord } from "./remainingCalc";
 import { SUNHOUSE_LINES, INDUSTRIAL_STANDARDS, SUNHOUSE_PRODUCTS } from "./data";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -108,7 +108,7 @@ const LoggingFormModelRow = React.memo(({
   idx,
   prodDef,
   delayedWeekly,
-  netPastBalance,
+  rowRemaining,
   formSlots,
   availableProductsList,
   chosenProductIds,
@@ -123,7 +123,7 @@ const LoggingFormModelRow = React.memo(({
   idx: number;
   prodDef: any;
   delayedWeekly: number;
-  netPastBalance: number;
+  rowRemaining: { remaining: number; hasPlan: boolean; detail: string };
   formSlots: string[];
   availableProductsList: any[];
   chosenProductIds: Set<string>;
@@ -138,22 +138,7 @@ const LoggingFormModelRow = React.memo(({
     return getDraftItemActualUnits(item, formSlots);
   }, [formSlots, item.hourlyActuals]);
 
-  const dailyTarget = Number(item.dailyPlan) || 0;
-  const hasExplicitDelayOverride =
-    item.delayedWeeklyQty !== undefined &&
-    item.delayedWeeklyQty !== null &&
-    Number(item.delayedWeeklyQty) > 0;
-  const {
-    effectivePlanBeforeToday,
-    hasPlanOrDelay,
-    remaining,
-  } = calculateRowRemaining({
-    rowPlan: dailyTarget,
-    priorPlan: netPastBalance > 0 ? netPastBalance : 0,
-    priorActual: netPastBalance < 0 ? -netPastBalance : 0,
-    todayActual: modelActual,
-    manualDelayedOverride: hasExplicitDelayOverride ? Number(item.delayedWeeklyQty) : undefined,
-  });
+  const { remaining, hasPlan, detail } = rowRemaining;
 
   return (
     <tr className="hover:bg-slate-900/50 transition">
@@ -259,8 +244,8 @@ const LoggingFormModelRow = React.memo(({
       </td>
 
       {/* 5. Còn Lại */}
-      <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title="Còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
-        {hasPlanOrDelay ? remaining : "-"}
+      <td className="py-0.5 px-0.5 border-r border-slate-800 text-center font-bold text-sky-400 min-w-[50px] w-[50px] text-[11.5px]" title={detail}>
+        {hasPlan ? remaining : "-"}
       </td>
 
       {/* 6. HSQĐ */}
@@ -588,6 +573,7 @@ export const LoggingTab = ({
   handleUpdateItemHourly,
   getPrevDayLeftover,
   getPrevDayNetBalance,
+  getFormRowRemaining,
   handleRemoveItem,
   handleAddNewItem,
   displayTotalActualQty,
@@ -786,7 +772,7 @@ export const LoggingTab = ({
       item: any;
       prodDef: any;
       delayedWeekly: number;
-      netPastBalance: number;
+      rowRemaining: { remaining: number; hasPlan: boolean; detail: string };
     }> = [];
     for (const item of activeFormModelItems) {
       const { prod, inProductsOnly } = productLookup(item.productId);
@@ -805,10 +791,10 @@ export const LoggingTab = ({
           ? Number(item.delayedWeeklyQty) || 0
           : (getPrevDayLeftover ? (getPrevDayLeftover(item.productId, formDate, item) || 0) : Math.max(0, netPastBalance))
       );
-      rows.push({ item, prodDef: prod, delayedWeekly, netPastBalance });
+      rows.push({ item, prodDef: prod, delayedWeekly, rowRemaining: getFormRowRemaining(item) });
     }
     return rows;
-  }, [activeFormModelItems, filterDivision, productLookup, getPrevDayLeftover, getPrevDayNetBalance, formDate]);
+  }, [activeFormModelItems, filterDivision, productLookup, getPrevDayLeftover, getPrevDayNetBalance, getFormRowRemaining, formDate]);
 
   // Single-pass summary computation across all slots (replaces ~150 repeated linear scans per keystroke)
   const slotSummaryStats = useMemo(() => {
@@ -1286,7 +1272,7 @@ export const LoggingTab = ({
                               idx={idx}
                               prodDef={row.prodDef}
                               delayedWeekly={row.delayedWeekly}
-                              netPastBalance={row.netPastBalance}
+                              rowRemaining={row.rowRemaining}
                               formSlots={formSlots}
                               availableProductsList={availableProductsList}
                               chosenProductIds={chosenProductIds}
@@ -1363,8 +1349,8 @@ export const LoggingTab = ({
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-blue-700 dark:text-white min-w-[50px] w-[50px]">
                               {displayTotalActualQty > 0 ? displayTotalActualQty : "-"}
                             </td>
-                            <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-sky-600 dark:text-sky-400 min-w-[50px] w-[50px]" title="Tổng còn lại = Số lượng trễ KH + KHSX Ngày - Thực Hiện">
-                              {(displayTotalDelayedQty > 0 || displayTotalPlanQty > 0) ? displayTotalRemainingQty : "-"}
+                            <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center font-bold text-sky-600 dark:text-sky-400 min-w-[50px] w-[50px]" title="Tổng SL còn lại theo KHSX tháng của các model trong nhật ký">
+                              {visibleFormRows.some(row => row.rowRemaining.hasPlan) ? displayTotalRemainingQty : "-"}
                             </td>
                             <td className="py-1 px-0.5 border-r border-slate-300 dark:border-slate-800 text-center text-slate-400 min-w-[44px] w-[44px]">
                               -

@@ -930,3 +930,12 @@ export function calculateRowRemaining(params: {
     hasPlanOrDelay,
   };
 }
+
+/** Còn lại tháng: KHSX tháng hiện hành trừ TH lũy kế đến ngày đang xem.
+ * Không cộng lại số trễ KH vào tổng tháng; báo riêng số vượt.
+ */
+export function calculateMonthlyRemaining(monthPlan: number, priorActual: number, todayActual: number) {
+  const plan = Math.max(0, Number(monthPlan) || 0);
+  const actual = Math.max(0, Number(priorActual) || 0) + Math.max(0, Number(todayActual) || 0);
+  return { plan, actual, remaining: Math.max(0, plan - actual), overage: Math.max(0, actual - plan) };
+}

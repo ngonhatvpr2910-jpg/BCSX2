@@ -16,6 +16,7 @@ import {
   calculateDateActualWithDraft,
   calculatePreviousDaysTotals,
   calculateRowRemaining,
+  calculateMonthlyRemaining,
   getDraftItemActualUnits,
   getScopedPlanTotalForMonth,
   getScopedPlanValueForDay,
@@ -3832,6 +3833,32 @@ const [isScrolled, setIsScrolled] = useState(false);
   }, [getPrevDayNetBalance]);
 
 
+  // Một công thức duy nhất cho từng dòng và tổng Nhật ký ca.
+  const getFormRowRemaining = useCallback((item: FormModelItem) => {
+    const prior = getPrevDayTotals(item.productId, formDate, item);
+    const monthPlan = getScopedPlanTotalForMonth({
+      monthPlan: monthlyPlan[formDate.slice(0, 7)], target: item, products,
+    });
+    const todayActual = calculateDateActualWithDraft({
+      targetDate: formDate, target: item, officialLogs: productionLogsAggIndex.dedupedLogs,
+      products, liveDraftDate: formDate, liveDraftShift: formShift,
+      liveDraftItems: formModelItems, liveDraftSlots: formSlots,
+      preferLiveDraftForCurrentShift: true, aggIndex: productionLogsAggIndex,
+    });
+    if (monthPlan > 0) {
+      const monthly = calculateMonthlyRemaining(monthPlan, prior.totalActualPast, todayActual);
+      return { remaining: monthly.remaining, hasPlan: true,
+        detail: `KH tháng: ${monthly.plan} | TH lũy kế: ${monthly.actual} | Còn lại: ${monthly.remaining} | Vượt: ${monthly.overage}` };
+    }
+    // Model chưa có KHSX tháng: giữ nguyên quy tắc nhập kế hoạch ngày.
+    const daily = calculateRowRemaining({
+      rowPlan: Number(item.dailyPlan) || 0, priorPlan: prior.totalPlanPast,
+      priorActual: prior.totalActualPast, todayActual, manualDelayedOverride: item.delayedWeeklyQty,
+    });
+    return { remaining: daily.remaining, hasPlan: daily.hasPlanOrDelay,
+      detail: 'Chưa có KHSX tháng; tạm tính theo kế hoạch ngày và số trễ KH.' };
+  }, [getPrevDayTotals, formDate, formShift, formModelItems, formSlots, monthlyPlan, products, productionLogsAggIndex]);
+
   // --- FORM DYNAMICS ---
   const formAggregates = useMemo(() => {
     let totalActualQty = 0;
@@ -3867,15 +3894,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       totalRevenue += revenue;
       totalPlanQty += (Number(item.dailyPlan) || 0);
 
-      const priorTotals = getPrevDayTotals(item.productId, formDate, item);
-      const rowCalc = calculateRowRemaining({
-        rowPlan: Number(item.dailyPlan) || 0,
-        priorPlan: priorTotals.totalPlanPast,
-        priorActual: priorTotals.totalActualPast,
-        todayActual: modelActual,
-        manualDelayedOverride: item.delayedWeeklyQty,
-      });
-      const remaining = rowCalc.remaining;
+      const remaining = getFormRowRemaining(item).remaining;
       totalRemainingQty += remaining;
 
       const isRMA = effectiveGroup === "RMA" ||
@@ -3970,7 +3989,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       avgProductivityBG,
       totalRevenue,
     };
-  }, [formModelItems, formOfficialWorkersRO, formSeasonalWorkersRO, formOfficialWorkersRMA, formSeasonalWorkersRMA, formOfficialWorkersBG, formSeasonalWorkersBG, formSlots, formWorkersCount, formWorkersCountRO, formWorkersCountRMA, formWorkersCountBG, products, monthlyPlan, productionLogsAggIndex, getPrevDayTotals, formDate]);
+  }, [formModelItems, formOfficialWorkersRO, formSeasonalWorkersRO, formOfficialWorkersRMA, formSeasonalWorkersRMA, formOfficialWorkersBG, formSeasonalWorkersBG, formSlots, formWorkersCount, formWorkersCountRO, formWorkersCountRMA, formWorkersCountBG, products, monthlyPlan, productionLogsAggIndex, getPrevDayTotals, getFormRowRemaining, formDate]);
   // One read-only reporting snapshot for Dashboard and its charts. Saved shifts always win.
   const dashboardReportLogs = useMemo(() => auditProductionLogsForReport(productionLogs, products).rows, [productionLogs, products]);
   const dashboardReportDays = useMemo(() => {
@@ -8382,6 +8401,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     handleUpdateItemHourly,
     getPrevDayLeftover,
     getPrevDayNetBalance,
+    getFormRowRemaining,
     handleRemoveItem,
     handleAddNewItem,
     handleSyncModelsFromMonthlyPlan,

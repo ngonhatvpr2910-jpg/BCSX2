@@ -361,6 +361,7 @@ export default function App() {
     handleUpdateItemHourly,
     getPrevDayLeftover,
     getPrevDayNetBalance,
+    getFormRowRemaining,
     handleRemoveItem,
     handleAddNewItem,
     handleSyncModelsFromMonthlyPlan,
@@ -1113,6 +1114,7 @@ export default function App() {
       handleUpdateItemHourly={handleUpdateItemHourly}
       getPrevDayLeftover={getPrevDayLeftover}
       getPrevDayNetBalance={getPrevDayNetBalance}
+      getFormRowRemaining={getFormRowRemaining}
       handleRemoveItem={handleRemoveItem}
       handleAddNewItem={handleAddNewItem}
       handleSyncModelsFromMonthlyPlan={handleSyncModelsFromMonthlyPlan}
