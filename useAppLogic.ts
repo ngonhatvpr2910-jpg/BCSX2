@@ -4202,8 +4202,14 @@ const [isScrolled, setIsScrolled] = useState(false);
     const dedupedProducts = deduplicateProductDefinitions(products);
     const filteredProducts = dedupedProducts.filter(p => filterDivision === "ALL" || p.group === filterDivision);
     
+    const weekIndex = weeks.indexOf(weekObj);
+    const priorWeeks = weekIndex === 0 ? getStandardYearWeeks(selectedYear - 1) : weeks;
+    const previousWeek = priorWeeks[weekIndex === 0 ? priorWeeks.length - 1 : weekIndex - 1];
+    const previousWeekLabel = previousWeek ? 'W' + previousWeek.id : '';
+    const lastDate = weekObj.days[weekObj.days.length - 1].dateStr;
+    const weekCutoffLabel = reportAsOfDate < lastDate ? reportAsOfDate : lastDate;
     const rows = filteredProducts.map(product => {
-      const dayData = weekObj.days.map(day => {
+      const readDay = (day: (typeof weeks)[number]["days"][number]) => {
         const yearMonth = `${day.dateStr.split('-')[0]}-${day.dateStr.split('-')[1]}`;
         const plan = getScopedPlanValueForDay({
           monthPlan: monthlyPlan[yearMonth],
@@ -4226,7 +4232,14 @@ const [isScrolled, setIsScrolled] = useState(false);
         });
         
         return { plan, actual };
-      });
+      };
+      const dayData = weekObj.days.map(readDay);
+      // Informational only. The approved daily plan already includes any adjustments.
+      const previousVariance = (previousWeek?.days ?? []).reduce((sum, day) => {
+        if (day.dateStr > reportAsOfDate) return sum;
+        const { actual, plan } = readDay(day);
+        return sum + actual - plan;
+      }, 0);
 
       // Dùng KHSX tháng phiên bản hiện hành trong chính tuần đang xem. BP KHSX tự
       // điều chỉnh kế hoạch tuần sau, nên không cộng/trừ lại số dư từ các tuần trước.
@@ -4235,7 +4248,8 @@ const [isScrolled, setIsScrolled] = useState(false);
       const factor = Number(product.factor ?? 1);
       return {
         product, dayData, totalPlan, totalActual,
-        progressDiff, diff, planToDate, actualToDate,
+        progressDiff, diff, planToDate, actualToDate, previousVariance,
+        previousVarianceEq: previousVariance * factor,
         totalPlanEq: totalPlan * factor,
         totalActualEq: totalActual * factor,
         progressDiffEq: Number((progressDiff * factor).toFixed(2)),
@@ -4267,6 +4281,8 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     const grandTotal = {
+      previousVariance: rows.reduce((sum, r) => sum + r.previousVariance, 0),
+      previousVarianceEq: Number(rows.reduce((sum, r) => sum + r.previousVarianceEq, 0).toFixed(2)),
       progressDiff: rows.reduce((sum, r) => sum + r.progressDiff, 0),
       progressDiffEq: Number(rows.reduce((sum, r) => sum + r.progressDiffEq, 0).toFixed(2)),
       plan: rows.reduce((sum: number, r) => sum + r.totalPlan, 0),
@@ -4281,7 +4297,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     const cumulativePlanEq = rows.reduce((sum, r) => sum + r.planToDate * Number(r.product.factor ?? 1), 0);
     const cumulativeActualEq = rows.reduce((sum, r) => sum + r.actualToDate * Number(r.product.factor ?? 1), 0);
 
-    return { weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
+    return { weekObj, previousWeekLabel, weekCutoffLabel, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
   }, [isWeeklyReportActive, selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, productionLogsAggIndex, filterDivision, formDate, formShift, formSlots, formModelItems, reportAsOfDate]);
 
   const handleExportWeeklyExcel = () => {
@@ -4308,6 +4324,7 @@ const [isScrolled, setIsScrolled] = useState(false);
       row["KHSX tuần"] = r.totalPlan;
       row["Tổng thực hiện tuần"] = r.totalActual;
       row["Vượt / chậm KH lũy kế trong tuần"] = r.progressDiff;
+      row["Vượt / chậm tuần trước"] = r.previousVariance;
       row["Chênh lệch tuần"] = r.diff;
       
       return row;
