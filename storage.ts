@@ -1143,7 +1143,7 @@ export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void>
   normalizedLogs.forEach((l) => logMap.set(l.id, l));
   
   const { deduplicated } = deduplicateProductionLogs(Array.from(logMap.values()));
-  setLocal(STORAGE_KEYS.PRODUCTION_LOGS, deduplicated);
+
 
   if (supabase && isSupabaseConfigured) {
     try {
@@ -1170,7 +1170,7 @@ export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void>
         hourly_seasonal_workers: log.hourlySeasonalWorkers || {},
       }));
       const { error } = await supabase.from('production_logs').upsert(rows);
-      if (error) console.warn('[storage] Upsert production_logs lên Supabase:', error.message || error);
+      if (error) throw error;
       const changedIds = normalizedLogs.map((l) => l.id).filter(Boolean);
       broadcastTableUpdate(
         'production_logs',
@@ -1178,8 +1178,10 @@ export async function upsertProductionLogs(logs: ProductionLog[]): Promise<void>
       );
     } catch (err: any) {
       console.warn('[storage] Trạng thái kết nối khi upsert production_logs:', err?.message || err);
+      throw err;
     }
   }
+  setLocal(STORAGE_KEYS.PRODUCTION_LOGS, deduplicated);
 }
 
 export async function saveAllProductionLogs(logs: ProductionLog[]): Promise<void> {

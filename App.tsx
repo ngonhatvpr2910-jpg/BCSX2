@@ -448,6 +448,8 @@ export default function App() {
     isInitialLoading,
     syncStatus,
     syncMessage,
+    historicalConflicts,
+    acceptHistoricalCloudRow,
     refreshFromCloud,
     isSupabaseConfigured,
     syncHistoryFromLogs,
@@ -906,6 +908,9 @@ export default function App() {
             </div>
           </div>
 
+          {historicalConflicts.length > 0 && <div className="bg-rose-950 text-rose-100 border-t border-rose-600 px-4 py-2 text-sm font-bold" role="alert">
+              CẦN ĐỐI CHIẾU {historicalConflicts.length} nhật ký lịch sử giữa máy và máy chủ. Đã giữ số cũ; không tự ghi đè. Xem chi tiết tại Dữ liệu hệ thống.
+          </div>}
           {/* Global Cloud Sync Notification / Loading Banner */}
           {isInitialLoading && (
             <div className="bg-sky-700 text-white text-xs font-medium py-1 px-4 text-center flex items-center justify-center gap-2 border-t border-sky-600">
@@ -1333,6 +1338,8 @@ export default function App() {
               pushAllDataToSupabase={pushAllDataToSupabase}
               syncStatus={syncStatus}
               syncMessage={syncMessage}
+              historicalConflicts={historicalConflicts}
+              acceptHistoricalCloudRow={acceptHistoricalCloudRow}
               isSupabaseConfigured={isSupabaseConfigured}
               refreshFromCloud={refreshFromCloud}
               productionLogs={productionLogs}

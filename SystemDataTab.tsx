@@ -15,6 +15,8 @@ export const SystemDataTab = ({
   pushAllDataToSupabase,
   syncStatus,
   syncMessage,
+  historicalConflicts = [],
+  acceptHistoricalCloudRow,
   isSupabaseConfigured,
   refreshFromCloud,
   productionLogs = [],
@@ -51,6 +53,11 @@ export const SystemDataTab = ({
       transition={{ duration: 0.2 }}
       className="space-y-6"
     >
+      {historicalConflicts.length > 0 && <section className="rounded-xl border border-rose-500 bg-rose-950 p-4 text-rose-100">
+        <h3 className="font-black">CẢNH BÁO: SỐ LIỆU LỊCH SỬ CHƯA KHỚP MÁY CHỦ</h3>
+        <p className="text-sm">Chưa ghi đè nhật ký. So sánh bảng dưới đây với báo cáo gốc trước khi điều chỉnh từng dòng có căn cứ. Không đẩy toàn bộ dữ liệu.</p>
+        <div className="overflow-auto max-h-72"><table className="w-full text-sm"><thead><tr><th>Ngày</th><th>Sản phẩm</th><th>Máy: SL / HSQĐ / Công</th><th>Cloud: SL / HSQĐ / Công</th><th>Chênh lệch</th><th>Đối chiếu</th></tr></thead><tbody>{historicalConflicts.map((c: any) => <tr key={c.id} className="border-t border-rose-800"><td>{c.date}</td><td>{c.product}</td><td>{c.local ? `${c.local.actualUnits} / ${c.local.equivalentFactor} / ${c.local.workersCount}` : 'Không có'}</td><td>{c.cloud ? `${c.cloud.actualUnits} / ${c.cloud.equivalentFactor} / ${c.cloud.workersCount}` : 'Không có'}</td><td>{c.reasons.join(', ')}</td><td><button type="button" className="text-amber-200 underline" onClick={()=>acceptHistoricalCloudRow(c.id)}>Xác nhận số Cloud</button></td></tr>)}</tbody></table></div>
+      </section>}
       <section className="rounded-xl border border-amber-600/50 bg-slate-900 p-4">
         <h3 className="text-amber-300 font-black">RÀ SOÁT LIÊN KẾT DỮ LIỆU (CHỈ ĐỌC)</h3>
         <p className="text-slate-300 text-sm">{issues.length} dòng nhật ký cần đối chiếu; {missingPlans.length} dòng kế hoạch có ID chưa khớp danh mục. Không tự sửa nhật ký, không tự cập nhật HSQĐ lịch sử.</p>
