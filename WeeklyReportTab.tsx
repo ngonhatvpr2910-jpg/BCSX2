@@ -21,11 +21,6 @@ export const WeeklyReportTab = ({
   filterDivision,
   syncStatus
 }: any) => {
-  const formatProgress = (value: number) => {
-    const signed = Number((value || 0).toFixed(2));
-    return signed > 0 ? `+${signed.toLocaleString()}` : signed < 0 ? `-${Math.abs(signed).toLocaleString()}` : "0";
-  };
-  const progressClass = (value: number) => value > 0 ? "!text-emerald-700" : value < 0 ? "!text-rose-600" : "text-slate-500";
   return (
     <motion.div
               key="weekly-report"
@@ -110,7 +105,7 @@ export const WeeklyReportTab = ({
                           );
                         })}
                         
-                        <th colSpan={5} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX</th>
+                        <th colSpan={3} className="px-3 py-1 border-slate-200 text-center font-black bg-white !text-rose-600 uppercase tracking-widest border-l-2 border-l-slate-300">Kết quả SX</th>
                       </tr>
                       {/* Sub-Header Row */}
                       <tr className="bg-slate-50 text-black border-b border-slate-200">
@@ -122,8 +117,6 @@ export const WeeklyReportTab = ({
                         ))}
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực hiện tuần</th>
-                        <th title="Thực hiện lũy kế trong tuần đến hôm nay trừ KHSX lũy kế cùng thời điểm theo phiên bản mới nhất. Số dương là vượt, số âm là chậm. Không chuyển số dư tuần trước." className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] font-bold text-amber-800 min-w-[104px]">Vượt / chậm KH<br/>lũy kế trong tuần<br/>{weeklyReportData.weekCutoffLabel?.split("-").reverse().slice(0,2).join("/")}</th>
-                        <th title="Thực hiện trừ kế hoạch tuần liền trước. Không điều chỉnh KHSX tuần này." className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] font-bold text-amber-800 min-w-[104px]">Vượt / chậm<br/>tuần trước {weeklyReportData.previousWeekLabel}</th>
                         <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch tuần</th>
                       </tr>
                     </thead>
@@ -150,8 +143,6 @@ export const WeeklyReportTab = ({
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
-                          <td className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-black bg-slate-50 ${progressClass(row.progressDiff)}`}>{formatProgress(row.progressDiff)}</td>
-                          <td className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-black bg-slate-50 ${progressClass(row.previousVariance)}`}>{formatProgress(row.previousVariance)}</td>
                           <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
                             {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
                           </td>
@@ -174,8 +165,6 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(weeklyReportData.grandTotal.actual || 0).toLocaleString()}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.progressDiff)}`}>{formatProgress(weeklyReportData.grandTotal.progressDiff)}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.previousVariance)}`}>{formatProgress(weeklyReportData.grandTotal.previousVariance)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -192,8 +181,6 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.progressDiffEq)}`}>{formatProgress(weeklyReportData.grandTotal.progressDiffEq)}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.previousVarianceEq)}`}>{formatProgress(weeklyReportData.grandTotal.previousVarianceEq)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -210,8 +197,6 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300">-</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">{weeklyReportData.grandTotal.workers ? Number(weeklyReportData.grandTotal.workers.toFixed(2)).toLocaleString() : "-"}</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">-</td>
                       </tr>
 
@@ -240,8 +225,6 @@ export const WeeklyReportTab = ({
                             return avgDots > 0 ? avgDots.toFixed(2) : "-";
                           })()}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">-</td>
                       </tr>
 
@@ -271,8 +254,6 @@ export const WeeklyReportTab = ({
                             return avgDots > 0 ? `${avgPercent.toFixed(1)}%` : "-";
                           })()}
                         </td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
-                        <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
                         <td className="px-2 py-3 text-center font-mono text-xs !bg-[#a4c2f4]">-</td>
                       </tr>
                     </tfoot>
