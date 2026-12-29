@@ -21,6 +21,14 @@ export const WeeklyReportTab = ({
   filterDivision,
   syncStatus
 }: any) => {
+  const cloud = weeklyReportData.cloudState;
+  if (cloud && cloud !== 'ready') return (
+    <section role="status" className="p-5 bg-amber-50 border border-amber-300 rounded-xl text-amber-900">
+      <h2 className="font-bold">Báo cáo tuần</h2>
+      <p>{cloud === 'loading' ? 'Đang tải dữ liệu từ Cloud…' : 'Chưa xác nhận được dữ liệu Cloud. Tạm dừng hiển thị và xuất Excel để tránh dùng số cũ trên máy.'}</p>
+      {cloud === 'error' && <button type="button" className="mt-3 underline font-bold" onClick={weeklyReportData.retryCloud}>Tải lại báo cáo tuần</button>}
+    </section>
+  );
   return (
     <motion.div
               key="weekly-report"
@@ -69,8 +77,8 @@ export const WeeklyReportTab = ({
 
                   <button 
                     onClick={handleExportWeeklyExcel}
-                    disabled={syncStatus === 'syncing' || syncStatus === 'error'}
-                    title={syncStatus === 'syncing' || syncStatus === 'error' ? 'Chờ xác nhận dữ liệu máy chủ trước khi xuất' : undefined}
+                    disabled={!cloud && (syncStatus === 'syncing' || syncStatus === 'error')}
+                    title={!cloud && (syncStatus === 'syncing' || syncStatus === 'error') ? 'Chờ xác nhận dữ liệu máy chủ trước khi xuất' : undefined}
                     className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-sm font-black transition cursor-pointer shadow-lg shadow-emerald-900/20 border border-emerald-400"
                   >
                     <Download className="w-4 h-4" /> XUẤT EXCEL
@@ -78,7 +86,8 @@ export const WeeklyReportTab = ({
                 </div>
               </div>
 
-              {(syncStatus === 'syncing' || syncStatus === 'error') && <div role="status" className="bg-amber-100 border border-amber-400 rounded-lg p-3 text-amber-900 font-bold">Dữ liệu đang hiển thị từ bộ nhớ tạm, chưa xác nhận từ máy chủ. Chưa dùng số liệu này để chốt báo cáo.</div>}
+              {cloud === 'ready' && <div role="status" className="text-sm font-semibold text-emerald-800">Báo cáo tuần từ Cloud · {new Date(weeklyReportData.cloudTime).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} · Chỉ tính nhật ký đã lưu trên máy chủ. {weeklyReportData.conflictCount > 0 && <span className="text-amber-800">Có {weeklyReportData.conflictCount} nhật ký trên máy cần đối chiếu tại Dữ liệu hệ thống.</span>}</div>}
+              {(!cloud && (syncStatus === 'syncing' || syncStatus === 'error')) && <div role="status" className="bg-amber-100 border border-amber-400 rounded-lg p-3 text-amber-900 font-bold">Dữ liệu đang hiển thị từ bộ nhớ tạm, chưa xác nhận từ máy chủ. Chưa dùng số liệu này để chốt báo cáo.</div>}
               {/* Main Table Container */}
               <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xl">
                 <div className="overflow-x-auto overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent">
