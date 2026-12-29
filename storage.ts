@@ -346,7 +346,7 @@ export function deduplicateProductionLogs(
   return { deduplicated: Array.from(map.values()), duplicateIds };
 }
 
-export async function getWorkers(): Promise<Worker[]> {
+export async function getWorkers(requireCloud = false): Promise<Worker[]> {
   if (supabase && isSupabaseConfigured) {
     try {
       // Tối ưu Egress: Chỉ select đúng các cột cần hiển thị trên bảng, tuyệt đối KHÔNG dùng '*'
@@ -386,10 +386,12 @@ export async function getWorkers(): Promise<Worker[]> {
           qrCode: String(row.qr_code || row.worker_code || row.id || ''),
           imageUrl: row.image_url || row.imageUrl || undefined,
         }));
-        setLocal(STORAGE_KEYS.WORKERS, mapped);
+        if (!requireCloud) setLocal(STORAGE_KEYS.WORKERS, mapped);
         return mapped;
       }
+      if (requireCloud) throw new Error('Missing worker snapshot');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải workers từ Supabase, dùng local fallback:', err);
     }
   }
@@ -515,7 +517,7 @@ export async function saveAllWorkers(workers: Worker[]): Promise<void> {
 // ==========================================
 // 2. NHẬT KÝ ĐIỂM DANH (ATTENDANCE LOGS)
 // ==========================================
-export async function getAttendanceLogs(limitCount: number = 1000): Promise<AttendanceRecord[]> {
+export async function getAttendanceLogs(limitCount: number = 1000, requireCloud = false): Promise<AttendanceRecord[]> {
   if (supabase && isSupabaseConfigured) {
     try {
       const { data, error } = await withTimeout<any>(
@@ -531,7 +533,7 @@ export async function getAttendanceLogs(limitCount: number = 1000): Promise<Atte
 
       if (error) throw error;
 
-      if (data && data.length > 0) {
+      if (Array.isArray(data)) {
         const mapped: AttendanceRecord[] = data.map((row: any) => ({
           id: row.id,
           workerId: row.worker_id || row.workerId,
@@ -541,10 +543,12 @@ export async function getAttendanceLogs(limitCount: number = 1000): Promise<Atte
           checkOutTime: row.check_out_time || row.checkOutTime || undefined,
           scannedDivision: row.scanned_division || row.scannedDivision || undefined,
         }));
-        setLocal(STORAGE_KEYS.ATTENDANCE, mapped);
+        if (!requireCloud) setLocal(STORAGE_KEYS.ATTENDANCE, mapped);
         return mapped;
       }
+      if (requireCloud) throw new Error('Missing attendance snapshot');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải attendance_records từ Supabase, dùng local fallback:', err);
     }
   }
@@ -1005,6 +1009,27 @@ export async function getProductionLogs(limitCount?: number, requireCloud = fals
   return cleanFallback;
 }
 
+// Read-only catch-up for the active production day. Never substitutes cache on failure.
+export async function getProductionLogsForDate(date: string): Promise<ProductionLog[]> {
+  if (!supabase || !isSupabaseConfigured) throw new Error('Supabase chưa được cấu hình');
+  const rows: any[] = [];
+  const pageSize = 1000;
+  for (let offset = 0; ; offset += pageSize) {
+    const { data, error } = await withTimeout<any>(
+      (signal) => supabase!.from('production_logs')
+        .select(DB_SELECT_COLUMNS.PRODUCTION_LOGS)
+        .eq('date', date).order('id', { ascending: true })
+        .range(offset, offset + pageSize - 1).abortSignal(signal),
+      10000
+    );
+    if (error) throw error;
+    if (!Array.isArray(data)) throw new Error('Không xác nhận được nhật ký ngày');
+    rows.push(...data);
+    if (data.length < pageSize) break;
+  }
+  return deduplicateProductionLogs(rows.map(mapRowToProductionLog)).deduplicated;
+}
+
 export async function saveProductionLog(log: ProductionLog): Promise<void> {
   const localList = getLocal<ProductionLog[]>(STORAGE_KEYS.PRODUCTION_LOGS, INITIAL_PRODUCTION_LOGS);
   // Khớp theo composite key (date, shift, productId, lineId) hoặc ID
@@ -1286,6 +1311,11 @@ export function isTransientNetworkError(err: any): boolean {
 
 // Background queue để tự động đồng bộ lại khi có mạng
 const pendingOfflineRecords = new Map<string, any>();
+// A refresh must not overwrite today while queued/local hourly edits are being saved.
+export function hasPendingProductionWrites(): boolean {
+  return pendingOfflineRecords.size > 0 || inFlightHourlyUpserts.size > 0;
+}
+
 
 async function flushPendingOfflineQueue() {
   if (!supabase || !isSupabaseConfigured || pendingOfflineRecords.size === 0) return;
@@ -1688,7 +1718,7 @@ export async function saveMonthlyPlan(plan: MonthlyPlanData): Promise<void> {
 // ==========================================
 // 6. MỤC TIÊU NSLĐ THÁNG (MONTHLY TARGETS)
 // ==========================================
-export async function getMonthlyTargets(): Promise<Record<string, number>> {
+export async function getMonthlyTargets(requireCloud = false): Promise<Record<string, number>> {
   const defaults: Record<string, number> = {};
   for (const y of [2025, 2026]) {
     for (let m = 1; m <= 12; m++) {
@@ -1710,10 +1740,12 @@ export async function getMonthlyTargets(): Promise<Record<string, number>> {
       );
 
       if (!error && data && data.targets_data) {
-        setLocal(STORAGE_KEYS.MONTHLY_TARGETS, data.targets_data);
+        if (!requireCloud) setLocal(STORAGE_KEYS.MONTHLY_TARGETS, data.targets_data);
         return data.targets_data as Record<string, number>;
       }
+      if (requireCloud) throw error || new Error('Missing targets snapshot');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể tải monthly_targets từ Supabase, dùng local fallback:', err);
     }
   }
@@ -1741,7 +1773,7 @@ export async function saveMonthlyTargets(targets: Record<string, number>): Promi
 // ==========================================
 // 7. SỐ LIỆU LỊCH SỬ THÁNG (METRICS 2025 / 2026)
 // ==========================================
-export async function getMonthlyMetrics(year: 2025 | 2026): Promise<MonthlyMetric[]> {
+export async function getMonthlyMetrics(year: 2025 | 2026, requireCloud = false): Promise<MonthlyMetric[]> {
   const key = year === 2025 ? STORAGE_KEYS.METRICS_2025 : STORAGE_KEYS.METRICS_2026;
   const initial = year === 2025 ? HISTORICAL_2025 : HISTORICAL_2026;
 
@@ -1776,10 +1808,12 @@ export async function getMonthlyMetrics(year: 2025 | 2026): Promise<MonthlyMetri
 
       if (!error && data && data.metrics_data) {
         const guarded = enforceLocked2026(data.metrics_data as MonthlyMetric[]);
-        setLocal(key, guarded);
+        if (!requireCloud) setLocal(key, guarded);
         return guarded;
       }
+      if (requireCloud) throw error || new Error('Missing metrics snapshot');
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn(`[storage] Không thể tải metrics ${year} từ Supabase, dùng local fallback:`, err);
     }
   }
@@ -1837,7 +1871,7 @@ export interface AllDailyReportsBundle {
 }
 
 // Gom toàn bộ 8 bảng báo cáo hàng ngày vào 1 query duy nhất để tiết kiệm 87% Egress và tải siêu tốc
-export async function getAllDailyReports(): Promise<AllDailyReportsBundle> {
+export async function getAllDailyReports(requireCloud = false): Promise<AllDailyReportsBundle> {
   const result: AllDailyReportsBundle = {
     gas: getLocal<DailyReportRowGas[]>(STORAGE_KEYS.GAS_DAILY, INITIAL_GAS_DAILY_REPORTS),
     assembly: getLocal<DailyReportRowAssembly[]>(STORAGE_KEYS.ASSEMBLY_DAILY, INITIAL_ASSEMBLY_DAILY_REPORTS),
@@ -1870,7 +1904,28 @@ export async function getAllDailyReports(): Promise<AllDailyReportsBundle> {
         15000
       );
 
-      if (!error && data && data.length > 0) {
+      if (error) throw error;
+      if (requireCloud) {
+        const requiredIds = ['gas_daily_reports', 'assembly_daily_reports'];
+        if (!Array.isArray(data) || data.some((row: any) => !Array.isArray(row.report_data))) {
+          throw new Error('Dữ liệu daily_reports không hợp lệ');
+        }
+        const confirmed = new Set(data.map((row: any) => row.id));
+        if (requiredIds.some(id => !confirmed.has(id))) {
+          throw new Error('Thiếu dữ liệu xác nhận từ daily_reports');
+        }
+        // Optional report IDs may legitimately be absent. An absent optional category
+        // is not a new snapshot and must not overwrite the existing local value.
+        const optional: Record<string, keyof AllDailyReportsBundle> = {
+          monthly_scrap_report: 'monthlyScrap', weekly_scrap_report: 'weeklyScrap',
+          weekly_dclr_error: 'weeklyDclr', monthly_dclr_error: 'monthlyDclr',
+          declared_imeis: 'declaredImeis', scanned_imeis: 'scannedImeis',
+        };
+        for (const [id, key] of Object.entries(optional)) {
+          if (!confirmed.has(id)) delete result[key];
+        }
+      }
+      if (data && data.length > 0) {
         data.forEach((row: any) => {
           if (row.report_data === undefined || row.report_data === null) return;
           if (row.id === 'gas_daily_reports') {
@@ -1923,6 +1978,7 @@ export async function getAllDailyReports(): Promise<AllDailyReportsBundle> {
         });
       }
     } catch (err) {
+      if (requireCloud) throw err;
       console.warn('[storage] Không thể nạp gói daily_reports từ Supabase:', err);
     }
   }

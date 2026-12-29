@@ -36,6 +36,7 @@ export const useAppLogic = () => {
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'local' | 'error'>(
     isSupabaseConfigured ? 'syncing' : 'local'
   );
+  const [lastCloudSyncAt, setLastCloudSyncAt] = useState<number | null>(null);
   const [syncMessage, setSyncMessage] = useState<string>(
     isSupabaseConfigured ? 'Đang lấy dữ liệu máy chủ; số liệu tạm thời từ cache' : 'Chế độ Local (Chưa cấu hình Supabase)'
   );
@@ -2423,13 +2424,21 @@ const [isScrolled, setIsScrolled] = useState(false);
   }, [productionLogs, syncHistoricalMetricsWithLogs]);
 
   const isRefreshingCloudRef = useRef<boolean>(false);
+  const cloudRefreshPromiseRef = useRef<Promise<boolean> | null>(null);
+  const todayRefreshInFlightRef = useRef(false);
+  const productionSnapshotRef = useRef(productionLogs);
+  productionSnapshotRef.current = productionLogs;
+  const syncBusy = () => storage.hasPendingProductionWrites() ||
+    !!(activeEditingCellRef.current && Date.now() - activeEditingCellRef.current.timestamp < 15000);
+
 
   // Hàm tải / làm mới dữ liệu từ Supabase Cloud (chia 2 đợt chống nghẽn kết nối và chống gọi trùng)
-  const refreshFromCloud = useCallback(async (isDeepSync = false) => {
-    if (isRefreshingCloudRef.current) {
-      return false;
-    }
+  const refreshFromCloud = useCallback((isDeepSync = false): Promise<boolean> => {
+    if (cloudRefreshPromiseRef.current) return cloudRefreshPromiseRef.current;
     isRefreshingCloudRef.current = true;
+    const initialLogs = productionSnapshotRef.current;
+    const initialCache = localStorage.getItem("sunhouse_production_logs_v2");
+    const operation = (async () => {
     try {
       if (isSupabaseConfigured) {
         setIsInitialLoading(true);
@@ -2443,20 +2452,20 @@ const [isScrolled, setIsScrolled] = useState(false);
       // Retain the last confirmed cache and drafts until both cloud datasets load.
 
       // Đợt 1: Tải các bảng cấu hình / kế hoạch / chỉ tiêu nhẹ trước để UI sẵn sàng nhanh
-      const wave1 = await Promise.allSettled([
-        storage.getProducts(true),
-        storage.getMonthlyPlan(true),
-        storage.getMonthlyTargets(),
-        storage.getMonthlyMetrics(2025),
-        storage.getMonthlyMetrics(2026),
-      ]);
-
-      // Đợt 2: Tải các bảng lớn (giữ nguyên tải KHÔNG GIỚI HẠN production_logs qua phân trang)
-      const wave2 = await Promise.allSettled([
-        storage.getWorkers(),
-        storage.getAttendanceLogs(1000),
-        storage.getProductionLogs(undefined, true),
-        storage.getAllDailyReports(),
+      const [wave1, wave2] = await Promise.all([
+        Promise.allSettled([
+          storage.getProducts(true),
+          storage.getMonthlyPlan(true),
+          storage.getMonthlyTargets(isSupabaseConfigured),
+          storage.getMonthlyMetrics(2025, isSupabaseConfigured),
+          storage.getMonthlyMetrics(2026, isSupabaseConfigured),
+        ]),
+        Promise.allSettled([
+          storage.getWorkers(isSupabaseConfigured),
+          storage.getAttendanceLogs(1000, isSupabaseConfigured),
+          storage.getProductionLogs(undefined, true),
+          storage.getAllDailyReports(isSupabaseConfigured),
+        ]),
       ]);
 
       const loadedProducts = wave1[0].status === 'fulfilled' ? wave1[0].value : null;
@@ -2470,8 +2479,15 @@ const [isScrolled, setIsScrolled] = useState(false);
       let loadedLogs = wave2[2].status === 'fulfilled' ? wave2[2].value : null;
       const allDaily = wave2[3].status === 'fulfilled' ? wave2[3].value : null;
 
-      if (isSupabaseConfigured && (wave1[0].status !== 'fulfilled' || wave1[1].status !== 'fulfilled' || wave2[2].status !== 'fulfilled')) {
-        throw new Error('Chưa xác nhận đồng bộ đầy đủ kế hoạch và nhật ký sản xuất');
+      if (isSupabaseConfigured && (wave1[0].status !== 'fulfilled' || wave1[1].status !== 'fulfilled' || wave2[2].status !== 'fulfilled' || !allDaily)) {
+        throw new Error('Chưa xác nhận đồng bộ đầy đủ kế hoạch, nhật ký và báo cáo ngày');
+      }
+      // Optional snapshots can be absent or temporarily unavailable. Apply confirmed core
+      // data, preserve those local values, and report partial success instead of blocking startup.
+      const partialCloud = isSupabaseConfigured && [...wave1, ...wave2].some(result => result.status !== 'fulfilled');
+      if (syncBusy() || initialLogs !== productionSnapshotRef.current ||
+          initialCache !== localStorage.getItem("sunhouse_production_logs_v2")) {
+        throw new Error('Có nhật ký đang thay đổi; giữ nguyên dữ liệu trên máy và đồng bộ lại sau');
       }
 
       // Reload must never silently replace quantities already recorded for past days.
@@ -2490,6 +2506,11 @@ const [isScrolled, setIsScrolled] = useState(false);
         if (loadedProducts) localStorage.setItem("sunhouse_products_v2", JSON.stringify(loadedProducts));
         if (loadedPlan) localStorage.setItem("sunhouse_monthly_plan_v2", JSON.stringify(loadedPlan));
         if (loadedLogs) localStorage.setItem("sunhouse_production_logs_v2", JSON.stringify(loadedLogs));
+        if (loadedWorkers) localStorage.setItem("sunhouse_workers", JSON.stringify(loadedWorkers));
+        if (loadedAttendance) localStorage.setItem("sunhouse_attendance_logs", JSON.stringify(loadedAttendance));
+        if (loadedTargets) localStorage.setItem("sunhouse_monthly_targets_v2", JSON.stringify(loadedTargets));
+        if (loaded2025) localStorage.setItem("sunhouse_metrics_2025_v2", JSON.stringify(loaded2025));
+        if (loaded2026) localStorage.setItem("sunhouse_metrics_2026_v2", JSON.stringify(loaded2026));
       } catch (cacheError) { console.warn("Local cache unavailable", cacheError); }
 
       // Cập nhật State & Local Cache đồng nhất
@@ -2537,16 +2558,16 @@ const [isScrolled, setIsScrolled] = useState(false);
         setMetrics2026(guarded2026);
       }
 
-      if (allDaily.gas) {
+      if (allDaily?.gas) {
         lastSavedGasRef.current = JSON.stringify(allDaily.gas);
         setGasDailyReports(allDaily.gas);
       }
-      if (allDaily.assembly) {
+      if (allDaily?.assembly) {
         lastSavedAssemblyRef.current = JSON.stringify(allDaily.assembly);
         setAssemblyDailyReports(allDaily.assembly);
       }
       
-      if (allDaily.declaredImeis !== undefined && Array.isArray(allDaily.declaredImeis)) {
+      if (allDaily?.declaredImeis !== undefined && Array.isArray(allDaily.declaredImeis)) {
         const cloudTs = allDaily.declaredImeisUpdatedAt ? new Date(allDaily.declaredImeisUpdatedAt).getTime() : 0;
         lastDeclaredImeisActionTimeRef.current = Math.max(lastDeclaredImeisActionTimeRef.current, cloudTs);
         setDeclaredImeis(allDaily.declaredImeis);
@@ -2554,7 +2575,7 @@ const [isScrolled, setIsScrolled] = useState(false);
         localStorage.setItem('sunhouse_declared_imeis_ts', String(lastDeclaredImeisActionTimeRef.current));
       }
 
-      if (allDaily.scannedImeis !== undefined && Array.isArray(allDaily.scannedImeis)) {
+      if (allDaily?.scannedImeis !== undefined && Array.isArray(allDaily.scannedImeis)) {
         const cloudTs = allDaily.scannedImeisUpdatedAt ? new Date(allDaily.scannedImeisUpdatedAt).getTime() : 0;
         lastScannedImeisActionTimeRef.current = Math.max(lastScannedImeisActionTimeRef.current, cloudTs);
         setScannedImeis(allDaily.scannedImeis);
@@ -2562,25 +2583,25 @@ const [isScrolled, setIsScrolled] = useState(false);
         localStorage.setItem('sunhouse_scanned_imeis_ts', String(lastScannedImeisActionTimeRef.current));
       }
 
-      if (allDaily.monthlyScrap) {
+      if (allDaily?.monthlyScrap) {
         lastSavedMonthlyScrapRef.current = JSON.stringify(allDaily.monthlyScrap);
         setMonthlyScrap(allDaily.monthlyScrap);
       }
-      if (allDaily.weeklyScrap) {
+      if (allDaily?.weeklyScrap) {
         lastSavedWeeklyScrapRef.current = JSON.stringify(allDaily.weeklyScrap);
         setWeeklyScrap(allDaily.weeklyScrap);
       }
-      if (allDaily.weeklyDclr) {
+      if (allDaily?.weeklyDclr) {
         lastSavedWeeklyDclrRef.current = JSON.stringify(allDaily.weeklyDclr);
         setWeeklyDclrError(allDaily.weeklyDclr);
       }
-      if (allDaily.monthlyDclr) {
+      if (allDaily?.monthlyDclr) {
         lastSavedMonthlyDclrRef.current = JSON.stringify(allDaily.monthlyDclr);
         setMonthlyDclrError(allDaily.monthlyDclr);
       }
 
-      if (isDeepSync && conflictRef.current.length === 0) {
-        setFormMessage("✅ Làm mới toàn diện thành công! Mọi computers hiện đã đồng bộ 100% dữ liệu mới nhất.");
+      if (isDeepSync && conflictRef.current.length === 0 && !partialCloud) {
+        setFormMessage("✅ Đã xác nhận dữ liệu máy chủ trên máy này; đang thông báo các máy khác tải lại.");
         storage.sendSyncSignal(); // Phát tín hiệu để các máy khác cũng tự động làm mới
         setTimeout(() => setFormMessage(""), 4000);
       }
@@ -2588,20 +2609,29 @@ const [isScrolled, setIsScrolled] = useState(false);
       setTimeout(() => { isLoadedRef.current = true; }, 400);
       setIsInitialLoading(false);
       if (isSupabaseConfigured) {
-        setSyncStatus(conflictRef.current.length ? 'error' : 'synced');
-        setSyncMessage(conflictRef.current.length ? `CẦN ĐỐI CHIẾU ${conflictRef.current.length} nhật ký lịch sử: giữ số trên máy, không ghi đè máy chủ` : 'Đã đồng bộ trực tuyến với Supabase');
+        if (!conflictRef.current.length && !partialCloud) setLastCloudSyncAt(Date.now());
+        setSyncStatus(conflictRef.current.length || partialCloud ? 'error' : 'synced');
+        setSyncMessage(conflictRef.current.length ? `CẦN ĐỐI CHIẾU ${conflictRef.current.length} nhật ký lịch sử: giữ số trên máy, không ghi đè máy chủ`
+          : partialCloud ? 'Đã tải kế hoạch và nhật ký; một số bảng bổ sung chưa xác nhận, giữ dữ liệu trên máy'
+          : 'Đã đồng bộ trực tuyến với Supabase');
       }
-      return conflictRef.current.length === 0;
+      return conflictRef.current.length === 0 && !partialCloud;
     } catch (err: any) {
       console.warn('[Supabase] Lỗi khi nạp dữ liệu từ Cloud:', err?.message || err);
       setTimeout(() => { isLoadedRef.current = true; }, 400);
       setIsInitialLoading(false);
       setSyncStatus(isSupabaseConfigured ? 'error' : 'local');
-      setSyncMessage(isSupabaseConfigured ? 'Chưa đồng bộ đủ kế hoạch và sản lượng; dữ liệu cache chưa xác nhận' : 'Đang dùng bộ nhớ máy cục bộ');
+      setSyncMessage(isSupabaseConfigured ? 'Chưa xác nhận đồng bộ đầy đủ; giữ nguyên dữ liệu trên máy' : 'Đang dùng bộ nhớ máy cục bộ');
       return false;
     } finally {
       isRefreshingCloudRef.current = false;
     }
+    })();
+    cloudRefreshPromiseRef.current = operation;
+    void operation.finally(() => {
+      if (cloudRefreshPromiseRef.current === operation) cloudRefreshPromiseRef.current = null;
+    });
+    return operation;
   }, [isSupabaseConfigured]);
 
   // Explicit, per-row read-only acceptance after a manager verifies the original report.
@@ -2755,8 +2785,13 @@ const [isScrolled, setIsScrolled] = useState(false);
         pendingLogUpsertIds.clear();
 
         if (deleteIds.length > 0) {
-          const delSet = new Set(deleteIds);
-          setProductionLogs((prev) => prev.filter((l) => !delSet.has(l.id)));
+          const deleted = new Set(deleteIds);
+          const today = storage.getTodayDateString();
+          const historicalDelete = productionSnapshotRef.current.some(l => deleted.has(l.id) && l.date !== today);
+          if (historicalDelete) { scheduleTableRefresh('production_logs_full', async () => { await refreshFromCloud(); }); }
+          else if (!syncBusy() && !isRefreshingCloudRef.current) {
+            setProductionLogs(prev => prev.filter(l => l.date !== today || !deleted.has(l.id)));
+          }
         }
         if (upsertIds.length > 0) {
           try {
@@ -2764,7 +2799,13 @@ const [isScrolled, setIsScrolled] = useState(false);
               ? await storage.getProductionLogById(upsertIds[0]).then((r) => (r ? [r] : []))
               : await storage.getProductionLogsByIds(upsertIds);
             if (!isRealtimeUnmounted && freshLogs.length > 0) {
-              applyLogsBatchToStateAndForm(freshLogs);
+              const today = storage.getTodayDateString();
+              if (freshLogs.some(l => l.date !== today)) {
+                scheduleTableRefresh('production_logs_full', async () => { await refreshFromCloud(); });
+                return;
+              }
+              if (!syncBusy() && !isRefreshingCloudRef.current) applyLogsBatchToStateAndForm(freshLogs);
+              // If editing/refreshing, the next scoped heartbeat reconciles today safely.
             }
           } catch (err) {
             console.warn('[Realtime] Lỗi tải batch production_logs:', err);
@@ -3441,10 +3482,10 @@ const [isScrolled, setIsScrolled] = useState(false);
             }
             // Gộp các broadcast cập nhật daily_reports dồn dập thành 1 lần tải
             scheduleTableRefresh('daily_reports', async () => {
-              const allDaily = await storage.getAllDailyReports();
+              const allDaily = await storage.getAllDailyReports(true);
               if (isRealtimeUnmounted) return;
-              if (allDaily.gas && allDaily.gas.length > 0) setGasDailyReports(allDaily.gas);
-              if (allDaily.assembly && allDaily.assembly.length > 0) setAssemblyDailyReports(allDaily.assembly);
+              if (Array.isArray(allDaily.gas)) { lastSavedGasRef.current = JSON.stringify(allDaily.gas); setGasDailyReports(allDaily.gas); }
+              if (Array.isArray(allDaily.assembly)) { lastSavedAssemblyRef.current = JSON.stringify(allDaily.assembly); setAssemblyDailyReports(allDaily.assembly); }
               if (Array.isArray(allDaily.declaredImeis)) {
                 const cloudTs = allDaily.declaredImeisUpdatedAt ? new Date(allDaily.declaredImeisUpdatedAt).getTime() : 0;
                 if (cloudTs >= lastDeclaredImeisActionTimeRef.current) {
@@ -3467,10 +3508,10 @@ const [isScrolled, setIsScrolled] = useState(false);
                   setTimeout(() => { isRemoteSyncRef.current = false; }, 300);
                 }
               }
-              if (allDaily.monthlyScrap && allDaily.monthlyScrap.length > 0) setMonthlyScrap(allDaily.monthlyScrap);
-              if (allDaily.weeklyScrap && allDaily.weeklyScrap.length > 0) setWeeklyScrap(allDaily.weeklyScrap);
-              if (allDaily.weeklyDclr && allDaily.weeklyDclr.length > 0) setWeeklyDclrError(allDaily.weeklyDclr);
-              if (allDaily.monthlyDclr && allDaily.monthlyDclr.length > 0) setMonthlyDclrError(allDaily.monthlyDclr);
+              if (Array.isArray(allDaily.monthlyScrap)) { lastSavedMonthlyScrapRef.current = JSON.stringify(allDaily.monthlyScrap); setMonthlyScrap(allDaily.monthlyScrap); }
+              if (Array.isArray(allDaily.weeklyScrap)) { lastSavedWeeklyScrapRef.current = JSON.stringify(allDaily.weeklyScrap); setWeeklyScrap(allDaily.weeklyScrap); }
+              if (Array.isArray(allDaily.weeklyDclr)) { lastSavedWeeklyDclrRef.current = JSON.stringify(allDaily.weeklyDclr); setWeeklyDclrError(allDaily.weeklyDclr); }
+              if (Array.isArray(allDaily.monthlyDclr)) { lastSavedMonthlyDclrRef.current = JSON.stringify(allDaily.monthlyDclr); setMonthlyDclrError(allDaily.monthlyDclr); }
             }, 350);
           } else if (table === 'workers') {
             if (extraPayload?.action === 'delete' && extraPayload?.id) {
@@ -3527,9 +3568,35 @@ const [isScrolled, setIsScrolled] = useState(false);
     const performHeartbeatSync = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      if (!isSupabaseConfigured || isRefreshingCloudRef.current || todayRefreshInFlightRef.current || syncBusy()) return;
+      todayRefreshInFlightRef.current = true;
       try {
+        const today = storage.getTodayDateString();
+        const before = productionSnapshotRef.current;
+        const beforeCache = localStorage.getItem("sunhouse_production_logs_v2");
+        const fresh = await storage.getProductionLogsForDate(today);
+        if (!isCancelled && !isRefreshingCloudRef.current && !syncBusy() &&
+            today === storage.getTodayDateString() && before === productionSnapshotRef.current &&
+            beforeCache === localStorage.getItem("sunhouse_production_logs_v2")) {
+          const incoming = new Map(fresh.map(row => [row.id, row]));
+          setProductionLogs(prev => {
+            if (prev !== before) return prev;
+            let changed = false;
+            const next = prev.map(row => {
+              if (row.date !== today) return row;
+              const cloud = incoming.get(row.id);
+              if (!cloud) return row; // retain local-only rows until full reconciliation
+              incoming.delete(row.id);
+              if (JSON.stringify(row) === JSON.stringify(cloud)) return row;
+              changed = true;
+              return cloud;
+            });
+            return changed || incoming.size ? [...incoming.values(), ...next] : prev;
+          });
+        }
         // Kiểm tra bản nháp ca hiện tại trên Supabase khi đang mở form ghi ca
-        if (formDateRef.current && formShiftRef.current && !isSyncingFromExternalRef.current) {
+        if (!isCancelled && !isRefreshingCloudRef.current && !syncBusy() &&
+            formDateRef.current && formShiftRef.current && !isSyncingFromExternalRef.current) {
           const targetDate = formDateRef.current;
           const targetShift = formShiftRef.current;
           const cloudDraft = await storage.getFormDraft(targetDate, targetShift);
@@ -3544,12 +3611,17 @@ const [isScrolled, setIsScrolled] = useState(false);
           }
         }
       } catch (err) {
-        // Bỏ qua lỗi ngầm
+        if (!isCancelled && !isRefreshingCloudRef.current) {
+          setSyncStatus('error');
+          setSyncMessage('Chưa xác nhận nhật ký mới từ máy chủ; giữ dữ liệu hiện có');
+        }
+      } finally {
+        todayRefreshInFlightRef.current = false;
       }
     };
 
-    // Chu kỳ 2 phút chạy nền nhẹ nhàng, không gây nghẽn băng thông hay lag giật
-    const intervalId = setInterval(performHeartbeatSync, 120000);
+    // Chỉ tải nhật ký hôm nay, mỗi 30 giây hoặc khi trở lại cửa sổ.
+    const intervalId = setInterval(performHeartbeatSync, 30000);
 
     const handleFocus = () => {
       performHeartbeatSync();
@@ -7288,9 +7360,9 @@ const [isScrolled, setIsScrolled] = useState(false);
       setStorageInfo(storage.getStorageUsage());
 
       setSyncStatus(isSupabaseConfigured ? 'synced' : 'local');
-      setSyncMessage(isSupabaseConfigured ? 'Đã đồng bộ trực tuyến với Supabase (Tối ưu)' : 'Đã đồng bộ dữ liệu hệ thống');
+      setSyncMessage(isSupabaseConfigured ? 'Đã xác nhận dữ liệu trực tuyến với Supabase' : 'Đã đồng bộ dữ liệu hệ thống');
       const freedText = optResult.freedBytes > 0 ? ` (Giải phóng ${(optResult.freedBytes / 1024).toFixed(1)} KB bộ nhớ)` : '';
-      setFormMessage(`🎉 Đã đồng bộ lấy lại toàn bộ dữ liệu từ hệ thống thành công! Chỉ lấy dữ liệu, không lưu file, ứng dụng đã được tối ưu dung lượng siêu nhẹ.${freedText}`);
+      setFormMessage(`✅ Đã tải và xác nhận dữ liệu máy chủ; giữ nguyên bản nháp chưa chốt.${freedText}`);
       setTimeout(() => setFormMessage(''), 4500);
     } catch (error) {
       console.error('Lỗi khi đồng bộ toàn hệ thống:', error);
@@ -8434,6 +8506,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     isInitialLoading,
     syncStatus,
     syncMessage,
+    lastCloudSyncAt,
     historicalConflicts,
     acceptHistoricalCloudRow,
     refreshFromCloud,

@@ -4,6 +4,39 @@ import { isSameScopedProduct } from "./remainingCalc";
 import { Component, lazy, Suspense, useState, type ReactNode } from 'react';
 
 const CHUNK_RELOAD_KEY = 'sunhouse_chunk_reload_at';
+const TET_THEME_KEY = 'bcsx_display_theme_v1';
+
+function TetEmblem({ className = '' }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 64 64" fill="none" aria-hidden="true" focusable="false">
+      <circle cx="32" cy="32" r="30" fill="#861f27" stroke="#f7d783" strokeWidth="1.5" />
+      <circle cx="32" cy="32" r="25.4" fill="#9c252e" stroke="#c56840" strokeWidth=".8" />
+      <path d="M23 21C17 19 14 13 17 8c1 7 5 8 9 9m15 4c6-2 9-8 6-13-1 7-5 8-9 9" stroke="#f9db9b" strokeWidth="3" strokeLinecap="round"/>
+      <path d="M23.5 24c-7-5-12-3-11 1 1.1 4.3 6.4 6.3 10 5.5M40.5 24c7-5 12-3 11 1-1.1 4.3-6.4 6.3-10 5.5" fill="#f9db9b"/>
+      <path d="M23 25c0-6 4-10 9-10s9 4 9 10v10c0 7-4 13-9 17-5-4-9-10-9-17V25Z" fill="#fff3d6"/>
+      <path d="M29 39c2.2 1.8 3.8 1.8 6 0M32 48l-2 5h4l-2-5" stroke="#a22b36" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
+      <circle cx="27.8" cy="30" r="1.6" fill="#6d2025"/><circle cx="36.2" cy="30" r="1.6" fill="#6d2025"/>
+      <path d="M9 39l2 2 2-2-2-2-2 2m42 0 2 2 2-2-2-2-2 2" fill="#f7d783"/>
+    </svg>
+  );
+}
+
+function TetOrnaments() {
+  return <svg className="tet-ornaments" viewBox="0 0 250 116" fill="none" aria-hidden="true" focusable="false">
+    <g stroke="#f7d783" strokeWidth="1.2" opacity=".7">
+      <path d="M157 0v22M209 0v37M100 0v42"/>
+      <path d="M141 22h32m-32 48h32M194 37h30m-30 40h30M88 42h24m-24 34h24"/>
+      <path d="M157 70v15m52-8v13m-109-14v12"/>
+    </g>
+    <g fill="#e45243" stroke="#f6c968" strokeWidth="1.2">
+      <ellipse cx="157" cy="46" rx="22" ry="24"/><ellipse cx="209" cy="57" rx="20" ry="20"/><ellipse cx="100" cy="59" rx="16" ry="17"/>
+    </g>
+    <g stroke="#f7d783" strokeWidth="1" opacity=".75"><path d="M157 22c-14 14-14 34 0 48m0-48c14 14 14 34 0 48m52-33c-11 12-11 28 0 40m0-40c11 12 11 28 0 40m-109-35c-10 10-10 24 0 34m0-34c10 10 10 24 0 34"/></g>
+    <g fill="#f9dd9d" opacity=".8"><path d="m60 25 3 7 7 3-7 3-3 7-3-7-7-3 7-3zm177 71 2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/></g>
+    <path d="M20 116c30-20 62-20 92 0m30 0c30-20 62-20 102 0" stroke="#f3c461" opacity=".25" strokeWidth="2"/>
+  </svg>;
+}
+
 
 function isDynamicImportError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err ?? '');
@@ -447,6 +480,7 @@ export default function App() {
     setPendingPastDate,
     isInitialLoading,
     syncStatus,
+    lastCloudSyncAt,
     syncMessage,
     historicalConflicts,
     acceptHistoricalCloudRow,
@@ -468,6 +502,15 @@ export default function App() {
     handleCommitWorkerDraft,
     handleDeduplicateLogs
   } = useAppLogic();
+
+  const [isTetTheme, setIsTetTheme] = useState(() => {
+    try { return localStorage.getItem(TET_THEME_KEY) !== 'standard'; } catch { return true; }
+  });
+  const toggleTetTheme = () => {
+    const next = !isTetTheme;
+    setIsTetTheme(next);
+    try { localStorage.setItem(TET_THEME_KEY, next ? 'tet' : 'standard'); } catch { /* display only */ }
+  };
 
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
@@ -589,7 +632,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-rose-500/10 selection:text-rose-900 light-theme flex">
+    <div className={`min-h-screen bg-slate-50 text-slate-900 font-sans selection:bg-rose-500/10 selection:text-rose-900 light-theme flex ${isTetTheme ? "tet-mode" : ""}`}>
       {/* LEFT VERTICAL SIDEBAR (DESKTOP) */}
       <aside
         className={`app-sidebar hidden lg:flex flex-col shrink-0 sticky top-0 h-screen bg-slate-950 text-slate-200 border-r border-slate-800 z-40 transition-all duration-200 ${
@@ -597,14 +640,14 @@ export default function App() {
         }`}
       >
         {/* Sidebar Top Brand & Collapse Toggle */}
-        <div className="flex items-center justify-between gap-2 px-3 py-3.5 border-b border-slate-800/80 min-h-[60px]">
+        <div className="app-brand flex items-center justify-between gap-2 px-3 py-3.5 border-b border-slate-800/80 min-h-[60px]">
           {!isSidebarCollapsed && (
-            <div className="min-w-0">
-              <div className="sidebar-brand-title text-xs font-black tracking-wider text-white uppercase truncate">
-                SUNHOUSE MES
-              </div>
-              <div className="sidebar-brand-sub text-[10px] font-semibold text-rose-400 truncate mt-0.5">
-                Phân xưởng Lắp ráp NMBD
+            <div className="app-brand-inner min-w-0 flex items-center gap-2">
+              {isTetTheme && <TetEmblem className="tet-brand-emblem shrink-0" />}
+              <div className="min-w-0">
+                <div className="sidebar-brand-title text-xs font-black tracking-wider text-white uppercase truncate">SUNHOUSE MES</div>
+                <div className="sidebar-brand-sub text-[10px] font-semibold text-rose-400 truncate mt-0.5">Phân xưởng Lắp ráp NMBD</div>
+                {isTetTheme && <div className="tet-brand-caption">ĐINH MÙI 2027</div>}
               </div>
             </div>
           )}
@@ -709,13 +752,17 @@ export default function App() {
               transition={{ duration: 0.2 }}
               className="app-sidebar relative w-72 max-w-[85vw] h-full bg-slate-950 text-slate-200 border-r border-slate-800 flex flex-col z-10 shadow-2xl"
             >
-              <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
-                <div>
+              <div className="app-brand flex items-center justify-between px-4 py-3.5 border-b border-slate-800">
+                <div className="app-brand-inner flex items-center gap-2">
+                  {isTetTheme && <TetEmblem className="tet-brand-emblem shrink-0" />}
+                  <div>
                   <div className="sidebar-brand-title text-xs font-black tracking-wider text-white uppercase">
                     SUNHOUSE MES
                   </div>
                   <div className="sidebar-brand-sub text-[10px] font-semibold text-rose-400 mt-0.5">
                     Phân xưởng Lắp ráp NMBD
+                  </div>
+                  {isTetTheme && <div className="tet-brand-caption">ĐINH MÙI 2027</div>}
                   </div>
                 </div>
                 <button
@@ -765,7 +812,7 @@ export default function App() {
       {/* RIGHT WORKSPACE COLUMN */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* STICKY TOP BAR */}
-        <header className="sticky top-0 z-30 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800 shadow-lg">
+        <header className="app-topbar sticky top-0 z-30 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800 shadow-lg">
           <div className="w-full max-w-[1800px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
             {/* Left: Mobile Sidebar Toggle + Page Title */}
             <div className="flex items-center gap-3 min-w-0">
@@ -781,6 +828,7 @@ export default function App() {
                 <h1 className="text-sm md:text-lg font-black tracking-wide text-white uppercase truncate">
                   BÁO CÁO SẢN XUẤT PHÂN XƯỞNG LẮP RÁP NMBD
                 </h1>
+                {isTetTheme && <div className="tet-top-caption">TẾT ĐINH MÙI 2027 <span>·</span> NHÀ MÁY BÌNH DƯƠNG</div>}
               </div>
             </div>
 
@@ -865,6 +913,13 @@ export default function App() {
                 </select>
               </div>
 
+              <button id="display-theme-toggle" type="button" onClick={toggleTetTheme}
+                aria-label={isTetTheme ? "Tắt giao diện Tết" : "Bật giao diện Tết"}
+                aria-pressed={isTetTheme} title={isTetTheme ? "Chuyển về giao diện chuẩn" : "Bật giao diện Tết Đinh Mùi 2027"}
+                className="tet-toggle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer whitespace-nowrap">
+                <span aria-hidden="true" className="tet-toggle-dot" />{isTetTheme ? 'Tết 2027' : 'Giao diện Tết'}
+              </button>
+
               {/* Supabase Cloud Database Status */}
               <div
                 className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-mono transition-all select-none ${
@@ -876,7 +931,7 @@ export default function App() {
                     ? 'bg-rose-950/70 border-rose-700/60 text-rose-300'
                     : 'bg-amber-950/60 border-amber-800/60 text-amber-300'
                 }`}
-                title={syncMessage}
+                title={lastCloudSyncAt ? syncMessage + ' · Tải toàn bộ thành công lúc ' + new Date(lastCloudSyncAt).toLocaleTimeString('vi-VN', {hour12:false}) : syncMessage}
               >
                 {syncStatus === 'synced' ? (
                   <Cloud className="w-3.5 h-3.5 text-emerald-400" />
@@ -889,7 +944,7 @@ export default function App() {
                 )}
                 <span className="font-semibold text-[11px] hidden xl:inline whitespace-nowrap">
                   {syncStatus === 'synced'
-                    ? 'Supabase Cloud'
+                    ? 'Supabase Cloud' + (lastCloudSyncAt ? ' · ' + new Date(lastCloudSyncAt).toLocaleTimeString('vi-VN', {hour12:false}) : '')
                     : syncStatus === 'syncing'
                     ? 'Đang đồng bộ...'
                     : syncStatus === 'error'
@@ -921,7 +976,20 @@ export default function App() {
         </header>
 
         {/* MAIN CONTENT SPACE */}
-        <main className="flex-1 w-full max-w-[1800px] mx-auto px-4 py-5">
+        <main className="app-workspace flex-1 w-full max-w-[1800px] mx-auto px-4 py-5">
+          {isTetTheme && activeTab === "dashboard" && (
+            <section className="tet-hero" aria-label="Chúc mừng năm mới Đinh Mùi 2027">
+              <div className="tet-hero-content">
+                <TetEmblem className="tet-hero-emblem" />
+                <div>
+                  <div className="tet-hero-kicker">SUNHOUSE · PHÂN XƯỞNG LẮP RÁP · NMBD</div>
+                  <h2>Chúc mừng năm mới Đinh Mùi 2027</h2>
+                  <p>Đồng lòng vươn cao • Kỷ luật, năng suất, chất lượng</p>
+                </div>
+              </div>
+              <TetOrnaments />
+            </section>
+          )}
           <TabErrorBoundary resetKey={activeTab}>
           <Suspense fallback={<div className="py-16 text-center text-xs font-mono text-slate-400">Đang tải giao diện...</div>}>
 

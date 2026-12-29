@@ -784,3 +784,98 @@ td.col-delayed-green input::placeholder {
   white-space: nowrap !important;
 }
 
+
+
+/* === GIAO DIỆN TẾT ĐINH MÙI 2027 — chỉ lớp hiển thị; không thay đổi bảng báo cáo hoặc dữ liệu === */
+.light-theme.tet-mode {
+  --tet-cream: #fcf9f3;
+  --tet-gold: #f2cf83;
+  --tet-burgundy: #6f1721;
+  background: #fcf9f3 !important;
+}
+.light-theme.tet-mode .app-sidebar {
+  background: linear-gradient(165deg,#54141d 0%,#741c26 51%,#45151d 100%) !important;
+  color: #fff5e0 !important;
+  border-color: #9a493a !important;
+  box-shadow: 3px 0 18px rgba(83,25,24,.13);
+}
+.light-theme.tet-mode .app-sidebar .app-brand {
+  background: linear-gradient(110deg, rgba(245,202,117,.09), transparent 75%);
+  border-color: rgba(247,215,131,.24) !important;
+}
+.light-theme.tet-mode .app-sidebar .sidebar-brand-title { color: #fff7e3 !important; font-weight: 800 !important; }
+.light-theme.tet-mode .app-sidebar .sidebar-brand-sub { color: #f4dcb6 !important; }
+.light-theme.tet-mode .tet-brand-caption { font-family: Arial, sans-serif !important; font-size: 9px; letter-spacing: .17em; color: #f2cf83 !important; font-weight: 800; margin-top: 4px; }
+.tet-brand-emblem { width: 39px; height: 39px; }
+.light-theme.tet-mode .app-sidebar .sidebar-section-label { color: #e7bd78 !important; font-family: Arial, sans-serif !important; font-size: 10px !important; letter-spacing: .085em; }
+.light-theme.tet-mode .app-sidebar [class*="border-slate-"] { border-color: rgba(245,206,136,.19) !important; }
+.light-theme.tet-mode .app-sidebar button { color: #ffefd8 !important; }
+.light-theme.tet-mode .app-sidebar button:hover { color: #fff9e9 !important; background: rgba(255,224,162,.12) !important; }
+.light-theme.tet-mode .app-sidebar button[data-active="true"] {
+  background: linear-gradient(100deg,#ba343c,#a82834) !important;
+  border: 1px solid #d8945e !important;
+  color: #ffffff !important;
+  box-shadow: 0 3px 10px rgba(45,7,9,.26), inset 3px 0 0 #f2cf83 !important;
+}
+.light-theme.tet-mode .app-sidebar button[data-active="true"] svg { color: #f8d891; }
+.light-theme.tet-mode .app-sidebar .sidebar-clock-box {
+  background: rgba(34,8,12,.38) !important;
+  border-color: rgba(247,215,131,.30) !important;
+  color: #fff4d8 !important;
+}
+.light-theme.tet-mode .app-topbar {
+  background: #fffdf8 !important;
+  border-bottom: 1px solid #e9dac1 !important;
+  box-shadow: 0 3px 14px rgba(73,37,14,.07) !important;
+  backdrop-filter: none;
+}
+.light-theme.tet-mode .app-topbar h1 { color:#74232a !important; font-weight: 800 !important; }
+.light-theme.tet-mode .tet-top-caption { font-family: Arial,sans-serif !important; font-weight: 700; color: #a57234 !important; font-size: 9px; letter-spacing: .09em; margin-top: 3px;}
+.light-theme.tet-mode .tet-top-caption span { color:#d8a858 !important; margin:0 2px; }
+.light-theme.tet-mode .app-topbar .bg-slate-900 { background-color:#fffaf0 !important; border-color:#ebdfca !important; }
+.tet-toggle { background:#fff; color:#7c2f30 !important; border-color:#dfc9ab !important; }
+.tet-toggle:hover { background:#fff4de !important; }
+.tet-toggle-dot { width:9px; height:9px; background:#be353e; border-radius:50%; box-shadow:0 0 0 2px #f4ddae; flex-shrink:0; }
+.light-theme.tet-mode .tet-toggle { background:#fff1d7 !important; border:1px solid #d9af66 !important; color:#8b2630 !important;}
+.light-theme.tet-mode .app-workspace { background:transparent; }
+.light-theme.tet-mode .tet-hero {
+  position: relative; isolation: isolate; display:flex; align-items:center; justify-content:space-between;
+  min-height: 91px; padding: 14px 22px; border-radius: 14px; margin-bottom:17px;
+  overflow:hidden; border:1px solid #c98e54; color:#fff5de;
+  background:linear-gradient(110deg,#7a1d2a 0%, #a82e37 66%, #761f2a 100%);
+  box-shadow:0 6px 18px rgba(96,29,23,.14);
+}
+.light-theme.tet-mode .tet-hero-content { display:flex; gap:15px; align-items:center; position:relative; z-index:1; min-width:0;}
+.tet-hero-emblem { width:64px; height:64px; flex-shrink:0; filter:drop-shadow(0 3px 5px rgba(41,6,8,.18));}
+.light-theme.tet-mode .tet-hero-kicker { font-family:Arial,sans-serif !important; font-size:10px; font-weight:700; letter-spacing:.13em; color:#f5cd83 !important; margin-bottom:3px;}
+.light-theme.tet-mode .tet-hero h2 { font-size:clamp(19px,2.1vw,29px) !important; line-height:1.15 !important; color:#fff6e4 !important; font-weight:800 !important; margin:0;}
+.light-theme.tet-mode .tet-hero p { color:#ffe3b1 !important; font-size:13px !important; margin-top:5px; }
+.tet-ornaments { position:absolute; height:100%; width:250px; max-width:35%; right:4px; top:0; pointer-events:none; z-index:0; }
+.light-theme.tet-mode .app-workspace [id^="card-"] {
+  border:1px solid #ebddc4 !important; border-radius:14px !important;
+  box-shadow:0 3px 11px rgba(92,56,24,.07) !important;
+  background:#ffffff !important; transition:border-color .14s ease,box-shadow .14s ease;
+}
+.light-theme.tet-mode .app-workspace [id^="card-"]::before {
+  content:""; display:block; position:absolute; left:0; top:0; right:0; height:3px;
+  background:linear-gradient(90deg,#aa323a,#dfbf77,#f4e6c8); pointer-events:none;
+}
+.light-theme.tet-mode .app-workspace [id^="card-"]:hover { border-color:#d6ad69 !important; box-shadow:0 4px 13px rgba(92,56,24,.12) !important; }
+.light-theme.tet-mode .app-workspace [id^="card-"] .text-3xl,
+.light-theme.tet-mode .app-workspace [id^="card-"] .text-2xl { font-variant-numeric:tabular-nums; }
+@media (max-width: 767px) {
+  .light-theme.tet-mode .tet-hero { min-height:72px; padding:12px 11px; border-radius:11px; margin-bottom:12px; }
+  .light-theme.tet-mode .tet-hero-content { gap:9px; }
+  .tet-hero-emblem { width:44px;height:44px; }
+  .light-theme.tet-mode .tet-hero-kicker { font-size:8px;letter-spacing:.045em; }
+  .light-theme.tet-mode .tet-hero h2 {font-size:18px !important;}
+  .light-theme.tet-mode .tet-hero p {font-size:11px !important;}
+  .tet-ornaments { opacity:.25; max-width:37%; right:0; }
+  .light-theme.tet-mode .tet-top-caption {display:none;}
+}
+@media (prefers-reduced-motion: reduce) {
+  .light-theme.tet-mode .app-workspace [id^="card-"], .light-theme.tet-mode .tet-toggle {transition:none;}
+}
+@media print {
+  .tet-hero, .tet-toggle, .tet-ornaments, .tet-top-caption { display:none !important; }
+}
