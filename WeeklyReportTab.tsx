@@ -21,11 +21,11 @@ export const WeeklyReportTab = ({
   filterDivision,
   syncStatus
 }: any) => {
-  const formatCarry = (value: number) => {
+  const formatProgress = (value: number) => {
     const signed = Number((value || 0).toFixed(2));
     return signed > 0 ? `+ ${signed.toLocaleString()}` : signed < 0 ? `− ${Math.abs(signed).toLocaleString()}` : "0";
   };
-  const carryClass = (value: number) => value > 0 ? "!text-emerald-700" : value < 0 ? "!text-rose-600" : "text-slate-500";
+  const progressClass = (value: number) => value > 0 ? "!text-emerald-700" : value < 0 ? "!text-rose-600" : "text-slate-500";
   return (
     <motion.div
               key="weekly-report"
@@ -122,7 +122,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực hiện tuần</th>
-                        <th title="Số làm trước được chuyển sang tuần này (+) hoặc số chưa hoàn thành từ tuần trước (−), theo từng model. Không phải sản lượng thực tế trong tuần." className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] font-bold text-amber-800 min-w-[104px]">Vượt / chậm KH<br/>chuyển tuần</th>
+                        <th title="Thực hiện lũy kế trong tuần đến hôm nay trừ KHSX lũy kế cùng thời điểm theo phiên bản mới nhất. Số dương là vượt, số âm là chậm. Không chuyển số dư tuần trước." className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] font-bold text-amber-800 min-w-[104px]">Vượt / chậm KH<br/>lũy kế trong tuần</th>
                         <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch tuần</th>
                       </tr>
                     </thead>
@@ -149,7 +149,7 @@ export const WeeklyReportTab = ({
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
-                          <td className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-black bg-slate-50 ${carryClass(row.earlyCredit - row.carryOverPlan)}`}>{formatCarry(row.earlyCredit - row.carryOverPlan)}</td>
+                          <td className={`px-2 py-2 border-r border-slate-200 text-center font-mono font-black bg-slate-50 ${progressClass(row.progressDiff)}`}>{formatProgress(row.progressDiff)}</td>
                           <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
                             {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
                           </td>
@@ -172,7 +172,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(weeklyReportData.grandTotal.actual || 0).toLocaleString()}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${carryClass(weeklyReportData.grandTotal.carryBalance)}`}>{formatCarry(weeklyReportData.grandTotal.carryBalance)}</td>
+                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.progressDiff)}`}>{formatProgress(weeklyReportData.grandTotal.progressDiff)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -189,7 +189,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${carryClass(weeklyReportData.grandTotal.carryBalanceEq)}`}>{formatCarry(weeklyReportData.grandTotal.carryBalanceEq)}</td>
+                        <td className={`px-2 py-3 border-r border-slate-300 text-center font-mono text-xs ${progressClass(weeklyReportData.grandTotal.progressDiffEq)}`}>{formatProgress(weeklyReportData.grandTotal.progressDiffEq)}</td>
                         <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
                       </tr>
 
@@ -290,12 +290,12 @@ export const WeeklyReportTab = ({
                       </div>
                       <div className="text-center p-3 bg-slate-950/50 rounded-lg border border-slate-800">
                         <span className="block text-[10px] text-slate-500 font-mono uppercase mb-1">TH (Tuần)</span>
-                        <span className="text-xl font-black text-emerald-400 font-mono">{weeklyReportData.grandTotal.actualEq > 0 ? Math.round(weeklyReportData.grandTotal.actualEq).toLocaleString() : "0"}</span>{weeklyReportData.grandTotal.earlyCreditEq > 0 && <div className="text-amber-400 text-[10px]">+ {Math.round(weeklyReportData.grandTotal.earlyCreditEq).toLocaleString()}</div>}
+                        <span className="text-xl font-black text-emerald-400 font-mono">{weeklyReportData.grandTotal.actualEq > 0 ? Math.round(weeklyReportData.grandTotal.actualEq).toLocaleString() : "0"}</span>
                       </div>
                       <div className="text-center p-3 bg-slate-950/50 rounded-lg border border-slate-800">
                         <span className="block text-[10px] text-slate-500 font-mono uppercase mb-1">Tỉ lệ đáp ứng KH (%)</span>
-                        <span className={`text-xl font-black font-mono ${(weeklyReportData.grandTotal.actualEq + weeklyReportData.grandTotal.earlyCreditEq) >= weeklyReportData.grandTotal.planEq ? "text-emerald-400" : "text-rose-500"}`}>
-                          {weeklyReportData.grandTotal.planEq > 0 ? `${((weeklyReportData.grandTotal.actualEq + weeklyReportData.grandTotal.earlyCreditEq) / weeklyReportData.grandTotal.planEq * 100).toFixed(1)}%` : "0%"}
+                        <span className={`text-xl font-black font-mono ${weeklyReportData.grandTotal.actualEq >= weeklyReportData.grandTotal.planEq ? "text-emerald-400" : "text-rose-500"}`}>
+                          {weeklyReportData.grandTotal.planEq > 0 ? `${(weeklyReportData.grandTotal.actualEq / weeklyReportData.grandTotal.planEq * 100).toFixed(1)}%` : "0%"}
                         </span>
                       </div>
                     </div>
@@ -305,25 +305,16 @@ export const WeeklyReportTab = ({
                         <span>Trạng thái tuần:</span>
                         {(() => {
                           const data = weeklyReportData as any;
-                          const lastDayWithDataIndex = [...data.dayTotals].reverse().findIndex((d: any) => d.actualEq > 0);
-                          const lastIndex = lastDayWithDataIndex === -1 ? -1 : data.dayTotals.length - 1 - lastDayWithDataIndex;
-                          
                           const isCumulativeAchieved = data.cumulativeActualEq >= data.cumulativePlanEq && data.cumulativePlanEq > 0;
-                          const isTodayAchieved = lastIndex >= 0 ? data.dayTotals[lastIndex].actualEq >= data.dayTotals[lastIndex].planEq : false;
-                          
-                          // Cumulative failure overrides today's success
-                          // If cumulative is achieved, but today failed, we still show ĐẠT (on track) 
-                          // unless today's achievement is the primary indicator user wants.
-                          // Based on "ngày đạt thì tuần đạt", but "lũy kế không đạt thì chưa đạt":
                           const fullPlan = data.grandTotal.planEq;
-                          const fullActual = data.grandTotal.actualEq + (data.grandTotal.earlyCreditEq || 0);
+                          const fullActual = data.grandTotal.actualEq;
                           const status = fullPlan <= 0 ? "CHƯA CÓ KẾ HOẠCH" : fullActual >= fullPlan ? "ĐẠT KẾ HOẠCH TUẦN" : "CHƯA ĐẠT KẾ HOẠCH TUẦN";
                           const color = fullPlan > 0 && fullActual >= fullPlan ? "bg-emerald-500/20 text-emerald-400" : "bg-amber-500/20 text-amber-400";
                           
                           return (
                             <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${color}`}>
                               {status}
-                              {fullPlan > 0 && fullActual < fullPlan && isCumulativeAchieved && <span className="block text-[9px] normal-case">Đúng tiến độ lũy kế đến ngày có số liệu</span>}
+                              {fullPlan > 0 && fullActual < fullPlan && isCumulativeAchieved && <span className="block text-[9px] normal-case">Đúng tiến độ lũy kế trong tuần</span>}
                             </span>
                           );
                         })()}
@@ -354,7 +345,7 @@ export const WeeklyReportTab = ({
                   <div className="mt-6 pt-6 border-t border-slate-800/60">
                     <div className="flex items-center gap-3 p-3 bg-rose-500/5 rounded-lg border border-rose-500/10 text-[11px] text-rose-200/70 leading-relaxed">
                       <Info className="w-4 h-4 text-rose-500 shrink-0" />
-                      Số liệu được tổng hợp từ nhật ký sản xuất hằng ngày và kế hoạch tháng đã thiết lập.
+                      Số liệu theo nhật ký tuần và KHSX tháng phiên bản hiện hành. BP KHSX tự điều chỉnh tuần sau; không tự chuyển nợ hoặc sản lượng vượt.
                     </div>
                   </div>
                 </div>

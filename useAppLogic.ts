@@ -1,7 +1,7 @@
 import { buildReportDays, summarizeReportDays, reportProductivity } from './reportTotals';
 import { auditProductionLogsForReport } from './reportDedupe';
 import { finiteMetric, readReportConfiguration, restoreReportConfiguration, operationalNsldTarget, reconcileHistoricalSnapshot, type HistoricalConflict } from './reportAccuracy';
-import { calculateWeeklyBalance } from './weeklyBalance';
+import { calculateCurrentWeeklyProgress } from './weeklyBalance';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -4192,39 +4192,12 @@ const [isScrolled, setIsScrolled] = useState(false);
   }, [filterDivision, weeklyDclrError, chartValidWeeks]);
 
   const isWeeklyReportActive = activeTab === "weekly-report";
+  const reportAsOfDate = storage.getTodayDateString();
   const weeklyReportData = useMemo(() => {
     if (!isWeeklyReportActive) return { rows: [], dayTotals: [], grandTotal: {} };
     const weeks = getStandardYearWeeks(selectedYear);
     const weekObj = weeks.find(w => w.id === selectedReportWeek);
     if (!weekObj) return { rows: [], dayTotals: [], grandTotal: {} };
-
-    // Xác định tháng chính của tuần hiện tại (dựa vào số ngày nhiều nhất của tuần nằm trong tháng nào)
-    const monthCounts: Record<number, number> = {};
-    weekObj.days.forEach(d => {
-      monthCounts[d.monthNum] = (monthCounts[d.monthNum] || 0) + 1;
-    });
-    let targetMonth = weekObj.days[0].monthNum;
-    let maxDaysInMonth = 0;
-    for (const [mStr, count] of Object.entries(monthCounts)) {
-      if (count > maxDaysInMonth) {
-        maxDaysInMonth = count;
-        targetMonth = Number(mStr);
-      }
-    }
-
-    // Lấy danh sách tất cả các tuần thuộc về targetMonth trong năm (cộng dồn theo tháng chứ không cộng dồn năm)
-    const monthWeeks = weeks.filter(w => {
-      const counts: Record<number, number> = {};
-      w.days.forEach(d => { counts[d.monthNum] = (counts[d.monthNum] || 0) + 1; });
-      let wMonth = w.days[0].monthNum;
-      let mCount = 0;
-      for (const [mStr, c] of Object.entries(counts)) {
-        if (c > mCount) { mCount = c; wMonth = Number(mStr); }
-      }
-      return wMonth === targetMonth;
-    });
-
-    const currentWeekIdx = monthWeeks.findIndex(w => w.id === selectedReportWeek);
 
     const dedupedProducts = deduplicateProductDefinitions(products);
     const filteredProducts = dedupedProducts.filter(p => filterDivision === "ALL" || p.group === filterDivision);
@@ -4255,82 +4228,20 @@ const [isScrolled, setIsScrolled] = useState(false);
         return { plan, actual };
       });
 
-      const basePlan = dayData.reduce((sum, d) => sum + d.plan, 0);
-      const totalActual = dayData.reduce((sum, d) => sum + d.actual, 0);
-
-      // CỘNG DỒN THEO THÁNG:
-      // "KHSX sẽ theo tháng nếu số lượng KHSX chưa hoàn thành của tuần trong tháng thì sẽ được cộng dồn tuần tiếp theo"
-      let carryOverPlan = 0;
-      if (currentWeekIdx > 0) {
-        let rollingUncompleted = 0;
-        for (let i = 0; i < currentWeekIdx; i++) {
-          const prevWeek = monthWeeks[i];
-          let prevWeekBasePlan = 0;
-          let prevWeekActual = 0;
-
-          prevWeek.days.forEach(pDay => {
-            const ym = `${pDay.dateStr.split('-')[0]}-${pDay.dateStr.split('-')[1]}`;
-            const pPlan = getScopedPlanValueForDay({
-              monthPlan: monthlyPlan[ym],
-              target: product,
-              dayNum: pDay.dayNum,
-              products,
-            });
-            prevWeekBasePlan += pPlan;
-
-            const pAct = calculateDateActualWithDraft({
-              targetDate: pDay.dateStr,
-              target: product,
-              officialLogs: productionLogsAggIndex.dedupedLogs,
-              products,
-              liveDraftDate: formDate,
-              liveDraftShift: formShift,
-              liveDraftItems: formModelItems,
-              liveDraftSlots: formSlots,
-              preferLiveDraftForCurrentShift: false,
-              aggIndex: productionLogsAggIndex,
-            });
-            prevWeekActual += pAct;
-          });
-
-          const prevWeekKHSX = prevWeekBasePlan + rollingUncompleted;
-          rollingUncompleted = prevWeekKHSX - prevWeekActual;
-        }
-        carryOverPlan = rollingUncompleted;
-      }
-
-      // KHSX tuần = Kế hoạch cơ sở của tuần + KHSX chưa hoàn thành dồn từ tuần trước trong tháng
-      const weeklyBalance = calculateWeeklyBalance(basePlan, carryOverPlan, totalActual);
-      const { totalPlan, earlyCredit } = weeklyBalance;
-
+      // Dùng KHSX tháng phiên bản hiện hành trong chính tuần đang xem. BP KHSX tự
+      // điều chỉnh kế hoạch tuần sau, nên không cộng/trừ lại số dư từ các tuần trước.
+      const { totalPlan, totalActual, progressDiff, diff, planToDate, actualToDate } =
+        calculateCurrentWeeklyProgress(dayData.map((d, i) => ({ ...d, date: weekObj.days[i].dateStr })), reportAsOfDate);
       const factor = Number(product.factor ?? 1);
-      const basePlanEq = basePlan * factor;
-      const carryOverPlanEq = weeklyBalance.backlog * factor;
-      const totalPlanEq = totalPlan * factor;
-      const totalActualEq = totalActual * factor;
-
-      // CHÊNH LỆCH KẾT QUẢ SX TUẦN: Tổng thực tế tuần - KHSX tuần (sau cộng dồn)
-      const diff = weeklyBalance.diff;
-      const earlyCreditEq = earlyCredit * factor;
-      const diffEq = Number((diff * factor).toFixed(2));
-
       return {
-        product,
-        dayData,
-        basePlan,
-        carryOverPlan: weeklyBalance.backlog,
-        earlyCredit,
-        earlyCreditEq,
-        totalPlan,
-        totalActual,
-        basePlanEq,
-        carryOverPlanEq,
-        totalPlanEq,
-        totalActualEq,
-        diff,
-        diffEq
+        product, dayData, totalPlan, totalActual,
+        progressDiff, diff, planToDate, actualToDate,
+        totalPlanEq: totalPlan * factor,
+        totalActualEq: totalActual * factor,
+        progressDiffEq: Number((progressDiff * factor).toFixed(2)),
+        diffEq: Number((diff * factor).toFixed(2)),
       };
-    }).filter(row => row.totalPlan !== 0 || row.totalActual !== 0 || row.carryOverPlan !== 0 || row.basePlan > 0);
+    }).filter(row => row.totalPlan !== 0 || row.totalActual !== 0);
 
     const dayTotals = weekObj.days.map((_, i) => {
       const plan = rows.reduce((sum, r) => sum + r.dayData[i].plan, 0);
@@ -4356,12 +4267,8 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     const grandTotal = {
-      basePlan: rows.reduce((sum: number, r) => sum + r.basePlan, 0),
-      carryOverPlan: rows.reduce((sum: number, r) => sum + r.carryOverPlan, 0),
-      earlyCredit: rows.reduce((sum: number, r) => sum + r.earlyCredit, 0),
-      earlyCreditEq: rows.reduce((sum: number, r) => sum + r.earlyCreditEq, 0),
-      carryBalance: rows.reduce((sum: number, r) => sum + r.earlyCredit - r.carryOverPlan, 0),
-      carryBalanceEq: Number(rows.reduce((sum: number, r) => sum + r.earlyCreditEq - r.carryOverPlanEq, 0).toFixed(2)),
+      progressDiff: rows.reduce((sum, r) => sum + r.progressDiff, 0),
+      progressDiffEq: Number(rows.reduce((sum, r) => sum + r.progressDiffEq, 0).toFixed(2)),
       plan: rows.reduce((sum: number, r) => sum + r.totalPlan, 0),
       actual: rows.reduce((sum: number, r) => sum + r.totalActual, 0),
       planEq: rows.reduce((sum: number, r) => sum + r.totalPlanEq, 0),
@@ -4371,15 +4278,11 @@ const [isScrolled, setIsScrolled] = useState(false);
       diffEq: Number(rows.reduce((sum, r) => sum + r.diffEq, 0).toFixed(2)),
     };
 
-    // Calculate cumulative values up to the last day with production
-    const lastDayWithDataIndex = [...dayTotals].reverse().findIndex(d => d.actualEq > 0);
-    const lastIndex = lastDayWithDataIndex === -1 ? -1 : dayTotals.length - 1 - lastDayWithDataIndex;
-    
-    const cumulativePlanEq = lastIndex >= 0 ? dayTotals.slice(0, lastIndex + 1).reduce((sum, d) => sum + d.planEq, 0) : 0;
-    const cumulativeActualEq = lastIndex >= 0 ? dayTotals.slice(0, lastIndex + 1).reduce((sum, d) => sum + d.actualEq, 0) : 0;
+    const cumulativePlanEq = rows.reduce((sum, r) => sum + r.planToDate * Number(r.product.factor ?? 1), 0);
+    const cumulativeActualEq = rows.reduce((sum, r) => sum + r.actualToDate * Number(r.product.factor ?? 1), 0);
 
-    return { weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq };
-  }, [isWeeklyReportActive, selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, productionLogsAggIndex, filterDivision, formDate, formShift, formSlots, formModelItems]);
+    return { weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
+  }, [isWeeklyReportActive, selectedYear, selectedReportWeek, products, monthlyPlan, productionLogs, productionLogsAggIndex, filterDivision, formDate, formShift, formSlots, formModelItems, reportAsOfDate]);
 
   const handleExportWeeklyExcel = () => {
     const { weekObj, rows } = weeklyReportData;
@@ -4402,11 +4305,9 @@ const [isScrolled, setIsScrolled] = useState(false);
         row[`${dayName} ${day.dayNum}/${day.monthNum} TT`] = r.dayData[i].actual;
       });
       
-      row["KHSX gốc tuần"] = r.basePlan;
-      row["KHSX dồn tuần trước"] = r.carryOverPlan;
-      row["Tổng KHSX tuần"] = r.totalPlan;
+      row["KHSX tuần"] = r.totalPlan;
       row["Tổng thực hiện tuần"] = r.totalActual;
-      row["Vượt / chậm KH chuyển tuần"] = r.earlyCredit - r.carryOverPlan;
+      row["Vượt / chậm KH lũy kế trong tuần"] = r.progressDiff;
       row["Chênh lệch tuần"] = r.diff;
       
       return row;
