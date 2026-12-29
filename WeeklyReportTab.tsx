@@ -126,7 +126,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực hiện tuần</th>
-                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50">Chênh lệch tuần</th>
+                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50" title="Cộng phần còn thiếu của từng mã, không bù trừ sản lượng vượt.">Kế hoạch còn lại<br/>cần sản xuất</th>
                       </tr>
                     </thead>
                     
@@ -152,9 +152,8 @@ export const WeeklyReportTab = ({
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
-                          <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff < 0 ? "!text-rose-600" : "text-black"}`}>
-                            {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
-                          </td>
+                          <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.remainingUnits > 0 ? "!text-rose-600" : "text-black"}`}>
+                            {row.remainingUnits.toLocaleString()}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -174,7 +173,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(weeklyReportData.grandTotal.actual || 0).toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs">{weeklyReportData.grandTotal.remainingUnits.toLocaleString()}</td>
                       </tr>
 
                       {/* Converted Total */}
@@ -190,7 +189,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff < 0 ? "!text-rose-600" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs">{weeklyReportData.grandTotal.remainingEq.toLocaleString()}</td>
                       </tr>
 
                       {/* Workers Total */}
