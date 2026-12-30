@@ -1,7 +1,7 @@
 import { buildReportDays, summarizeReportDays, reportProductivity } from './reportTotals';
 import { auditProductionLogsForReport } from './reportDedupe';
 import { finiteMetric, readReportConfiguration, restoreReportConfiguration, operationalNsldTarget, reconcileHistoricalSnapshot, type HistoricalConflict } from './reportAccuracy';
-import { calculateCurrentWeeklyProgress } from './weeklyBalance';
+import { calculateCurrentWeeklyProgress, getMonthlyWeeklyCutoffs, calculateMonthlyWeeklyBalances, sumMonthlyWeeklyBalances, formatMonthlyWeeklyBalancesForExcel } from './weeklyBalance';
 import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import {
@@ -4319,18 +4319,25 @@ const [isScrolled, setIsScrolled] = useState(false);
     const dedupedProducts = deduplicateProductDefinitions(products);
     const filteredProducts = dedupedProducts.filter(p => filterDivision === "ALL" || p.group === filterDivision);
     
+    const monthlyCutoffs = getMonthlyWeeklyCutoffs(
+      weekObj.days.map(day => day.dateStr), reportAsOfDate,
+      month => Object.prototype.hasOwnProperty.call(monthlyPlan, month),
+    );
     const rows = filteredProducts.map(product => {
-      const readDay = (day: (typeof weeks)[number]["days"][number]) => {
-        const yearMonth = `${day.dateStr.split('-')[0]}-${day.dateStr.split('-')[1]}`;
+      const dateCache = new Map<string, { plan: number; actual: number }>();
+      const readDate = (dateStr: string) => {
+        const cached = dateCache.get(dateStr);
+        if (cached) return cached;
+        const yearMonth = dateStr.slice(0, 7);
         const plan = getScopedPlanValueForDay({
           monthPlan: monthlyPlan[yearMonth],
           target: product,
-          dayNum: day.dayNum,
+          dayNum: Number(dateStr.slice(-2)),
           products,
         });
         
         const actual = calculateDateActualWithDraft({
-          targetDate: day.dateStr,
+          targetDate: dateStr,
           target: product,
           officialLogs: productionLogsAggIndex.dedupedLogs,
           products,
@@ -4338,17 +4345,22 @@ const [isScrolled, setIsScrolled] = useState(false);
           aggIndex: productionLogsAggIndex,
         });
         
-        return { plan, actual };
+        const value = { plan, actual };
+        dateCache.set(dateStr, value);
+        return value;
       };
-      const dayData = weekObj.days.map(readDay);
+      const dayData = weekObj.days.map(day => readDate(day.dateStr));
 
       // Dùng KHSX tháng phiên bản hiện hành trong chính tuần đang xem. BP KHSX tự
       // điều chỉnh kế hoạch tuần sau, nên không cộng/trừ lại số dư từ các tuần trước.
       const { totalPlan, totalActual, progressDiff, diff, planToDate, actualToDate } =
         calculateCurrentWeeklyProgress(dayData.map((d, i) => ({ ...d, date: weekObj.days[i].dateStr })), reportAsOfDate);
+      // No extra historical reads for rows filtered out of the approved weekly form.
+      const monthlyBalances = totalPlan !== 0 || totalActual !== 0
+        ? calculateMonthlyWeeklyBalances(monthlyCutoffs, readDate) : [];
       const factor = Number(product.factor ?? 1);
       return {
-        product, dayData, totalPlan, totalActual,
+        product, dayData, totalPlan, totalActual, monthlyBalances,
         progressDiff, diff, planToDate, actualToDate,
         totalPlanEq: totalPlan * factor,
         totalActualEq: totalActual * factor,
@@ -4381,6 +4393,10 @@ const [isScrolled, setIsScrolled] = useState(false);
     });
 
     const grandTotal = {
+      monthlyBalances: sumMonthlyWeeklyBalances(monthlyCutoffs, rows),
+      monthlyBalancesEq: sumMonthlyWeeklyBalances(monthlyCutoffs, rows.map(r => ({
+        monthlyBalances: r.monthlyBalances, factor: Number(r.product.factor ?? 1),
+      }))),
       progressDiff: rows.reduce((sum, r) => sum + r.progressDiff, 0),
       progressDiffEq: Number(rows.reduce((sum, r) => sum + r.progressDiffEq, 0).toFixed(2)),
       plan: rows.reduce((sum: number, r) => sum + r.totalPlan, 0),
@@ -4395,7 +4411,7 @@ const [isScrolled, setIsScrolled] = useState(false);
     const cumulativePlanEq = rows.reduce((sum, r) => sum + r.planToDate * Number(r.product.factor ?? 1), 0);
     const cumulativeActualEq = rows.reduce((sum, r) => sum + r.actualToDate * Number(r.product.factor ?? 1), 0);
 
-    return { cloudState: 'ready', cloudTime: weekSource.time, conflictCount: historicalConflicts.length, weekObj, rows, dayTotals, grandTotal, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
+    return { cloudState: 'ready', cloudTime: weekSource.time, conflictCount: historicalConflicts.length, weekObj, rows, dayTotals, grandTotal, monthlyCutoffs, cumulativePlanEq, cumulativeActualEq, reportAsOfDate };
   }, [isWeeklyReportActive, selectedYear, selectedReportWeek, weekSource, weekFailed, retryCloud, historicalConflicts.length, filterDivision, reportAsOfDate]);
 
   const handleExportWeeklyExcel = () => {
@@ -4421,12 +4437,19 @@ const [isScrolled, setIsScrolled] = useState(false);
       
       row["KHSX tuần"] = r.totalPlan;
       row["Tổng thực hiện tuần"] = r.totalActual;
-      row["Chênh lệch tuần"] = r.diff;
+      // Keep one result column in Excel. A cross-month week contains two independent
+      // month balances rather than netting one month's overage against another.
+      row["Chênh lệch lũy kế KHSX tháng"] = formatMonthlyWeeklyBalancesForExcel(r.monthlyBalances);
       
       return row;
     });
 
     const worksheet = XLSX.utils.json_to_sheet(excelData);
+    const range = XLSX.utils.decode_range(worksheet['!ref'] || 'A1');
+    const balanceHeader = worksheet[XLSX.utils.encode_cell({ r: 0, c: range.e.c })];
+    if (balanceHeader) balanceHeader.c = [{ a: 'BCSX', t: (weeklyReportData.monthlyCutoffs ?? []).map(c =>
+      `${c.month}: KHSX từ ngày 01 đến ${c.planThrough}; TH đã lưu từ ngày 01 đến ${c.actualThrough ?? 'chưa đến tháng này'}`
+    ).join('\n') + '\nDương: còn so với KH lũy kế tháng; âm: vượt KH. Không phải số còn LSX.' }];
     XLSX.utils.book_append_sheet(workbook, worksheet, "Báo cáo Tuần");
     XLSX.writeFile(workbook, `Bao_cao_tuan_W${selectedReportWeek}_${selectedYear}.xlsx`);
   };

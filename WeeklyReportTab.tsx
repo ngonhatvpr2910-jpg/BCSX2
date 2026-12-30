@@ -11,6 +11,17 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 // Types might be needed, let's just use any for now or import from types
 import { ProductGroup, MonthlyMetric } from './types';
+import type { MonthlyWeeklyBalance } from './weeklyBalance';
+
+function MonthlyBalanceCell({ balances, weeklyDiff }: { balances: MonthlyWeeklyBalance[]; weeklyDiff?: number }) {
+  const fmt = (value: number) => value < 0 ? `(${Math.abs(value).toLocaleString('vi-VN')})` : value === 0 ? '0' : value.toLocaleString('vi-VN');
+  return <div className="space-y-0.5" title={balances.map(b => `${b.month}: KH LK ${b.plan ?? 'chưa có'}; TH LK ${b.actual ?? 'chưa có'}` + (b.remainingAcrossModels !== undefined ? `; còn theo từng model ${fmt(b.remainingAcrossModels)}; vượt theo từng model ${fmt(b.aheadAcrossModels ?? 0)}` : '')).join(' | ') + (weeklyDiff !== undefined ? ` | CL tuần thuần: ${fmt(weeklyDiff)}` : '')}>
+    {balances.map(b => <div key={b.month} className={b.diff === null ? "text-slate-500" : b.diff > 0 ? "!text-rose-600" : b.diff < 0 ? "!text-emerald-700" : "text-black"}>
+      {balances.length > 1 && <span className="text-[9px] text-slate-600 mr-1">T{Number(b.month.slice(5))}/{b.month.slice(0, 4)}:</span>}
+      {b.diff === null ? 'Chưa có KH' : fmt(b.diff)}
+    </div>)}
+  </div>;
+}
 
 export const WeeklyReportTab = ({
   setSelectedReportWeek,
@@ -88,6 +99,9 @@ export const WeeklyReportTab = ({
 
               {cloud === 'ready' && <div role="status" className="text-sm font-semibold text-emerald-800">Báo cáo tuần từ Cloud · {new Date(weeklyReportData.cloudTime).toLocaleTimeString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })} · Chỉ tính nhật ký đã lưu trên máy chủ. {weeklyReportData.conflictCount > 0 && <span className="text-amber-800">Có {weeklyReportData.conflictCount} nhật ký trên máy cần đối chiếu tại Dữ liệu hệ thống.</span>}</div>}
               {(!cloud && (syncStatus === 'syncing' || syncStatus === 'error')) && <div role="status" className="bg-amber-100 border border-amber-400 rounded-lg p-3 text-amber-900 font-bold">Dữ liệu đang hiển thị từ bộ nhớ tạm, chưa xác nhận từ máy chủ. Chưa dùng số liệu này để chốt báo cáo.</div>}
+              <p className="text-xs text-slate-400">
+                Chênh lệch LK KHSX tháng: {weeklyReportData.monthlyCutoffs?.map((c: any) => `${c.month.slice(5)}/${c.month.slice(0, 4)} KH từ 01 đến ${c.planThrough.slice(8)}, TH đến ${c.actualThrough ? c.actualThrough.slice(8) : 'chưa đến tháng này'}`).join(' · ')}. Dương = còn theo KH LK tháng, âm = vượt; không cộng dư giữa các tháng, không phải số còn LSX. Tổng LK chỉ gồm các model đang hiển thị.
+              </p>
               {/* Main Table Container */}
               <div className="bg-white rounded-xl border border-slate-200 overflow-hidden shadow-xl">
                 <div className="overflow-x-auto overflow-y-auto scrollbar-thin scrollbar-thumb-slate-300 scrollbar-track-transparent">
@@ -126,7 +140,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-rose-600 font-bold border-l-2 border-l-slate-300 ">KHSX</th>
                         <th className="px-2 py-1.5 border-r border-slate-200 text-center font-mono text-[10px] !text-blue-700 font-bold ">Tổng thực hiện tuần</th>
-                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50" title="KHSX tuần trừ Tổng thực hiện tuần: dương = còn phải sản xuất; âm = vượt kế hoạch">Chênh lệch tuần</th>
+                        <th className="px-2 py-1.5 border-slate-200 text-center font-mono text-[10px] text-black font-bold bg-slate-50" title="KH lũy kế trong tháng từ ngày 01 đến hết tuần trừ TH đã lưu cùng tháng đến hết tuần hoặc ngày hiện tại nếu tuần chưa kết thúc; không phải số còn LSX">Chênh lệch lũy kế<br/>KHSX tháng</th>
                       </tr>
                     </thead>
                     
@@ -152,8 +166,8 @@ export const WeeklyReportTab = ({
                           
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-rose-600 bg-slate-50 border-l-2 border-l-slate-300">{(row.totalPlan || 0).toLocaleString()}</td>
                           <td className="px-2 py-2 border-r border-slate-200 text-center font-mono font-black !text-blue-700 bg-slate-50">{(row.totalActual || 0).toLocaleString()}</td>
-                          <td className={`px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50 ${row.diff > 0 ? "!text-rose-600" : row.diff < 0 ? "!text-emerald-700" : "text-black"}`}>
-                            {row.diff < 0 ? `(${Math.abs(row.diff).toLocaleString()})` : row.diff === 0 ? "-" : row.diff.toLocaleString()}
+                          <td className="px-2 py-2 text-center font-mono font-black border-slate-200 bg-slate-50">
+                            <MonthlyBalanceCell balances={row.monthlyBalances ?? []} weeklyDiff={row.diff}/>
                           </td>
                         </tr>
                       ))}
@@ -174,7 +188,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{weeklyReportData.grandTotal.plan?.toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{(weeklyReportData.grandTotal.actual || 0).toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diff || 0; return <span className={diff > 0 ? "!text-rose-600" : diff < 0 ? "!text-emerald-700" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs"><MonthlyBalanceCell balances={weeklyReportData.grandTotal.monthlyBalances ?? []} weeklyDiff={weeklyReportData.grandTotal.diff}/></td>
                       </tr>
 
                       {/* Converted Total */}
@@ -190,7 +204,7 @@ export const WeeklyReportTab = ({
                         ))}
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs border-l-2 border-l-slate-300 !text-rose-600">{Number((weeklyReportData.grandTotal.planEq || 0).toFixed(2)).toLocaleString()}</td>
                         <td className="px-2 py-3 border-r border-slate-300 text-center font-mono text-xs !text-blue-700">{Number((weeklyReportData.grandTotal.actualEq || 0).toFixed(2)).toLocaleString()}</td>
-                        <td className="px-2 py-3 text-center font-mono text-xs">{(() => { const diff = weeklyReportData.grandTotal.diffEq || 0; return <span className={diff > 0 ? "!text-rose-600" : diff < 0 ? "!text-emerald-700" : "text-black"}>{diff < 0 ? `(${Math.abs(diff).toLocaleString()})` : diff === 0 ? "-" : diff.toLocaleString()}</span>; })()}</td>
+                        <td className="px-2 py-3 text-center font-mono text-xs"><MonthlyBalanceCell balances={weeklyReportData.grandTotal.monthlyBalancesEq ?? []} weeklyDiff={weeklyReportData.grandTotal.diffEq}/></td>
                       </tr>
 
                       {/* Workers Total */}
@@ -269,6 +283,10 @@ export const WeeklyReportTab = ({
                   </table>
                 </div>
               </div>
+              <p className="text-xs font-semibold text-slate-400">
+                {weeklyReportData.grandTotal.monthlyBalances?.filter((b: MonthlyWeeklyBalance) => b.diff !== null).map((b: MonthlyWeeklyBalance) =>
+                  `T${Number(b.month.slice(5))}/${b.month.slice(0, 4)}: còn KH LK theo từng model ${(b.remainingAcrossModels ?? 0).toLocaleString('vi-VN')} cái · vượt ${(b.aheadAcrossModels ?? 0).toLocaleString('vi-VN')} cái`).join(' | ')}. Tổng chênh lệch là số bù trừ đại số; các model còn KH vẫn phải được theo dõi riêng.
+              </p>
 
               {/* Bottom Summary & Charts Section */}
               <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
